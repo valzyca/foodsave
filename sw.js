@@ -1,11 +1,12 @@
 // 美食一鍵存 Service Worker
 // 版本號改了，舊快取就會清掉。每次發版請和 app.js 的 APP_VERSION 一起改。
-const VERSION = '0.1.1';
+const VERSION = '0.2.0';
 const CACHE = 'foodsave-' + VERSION;
 const SHELL = [
   './',
   './index.html',
   './app.js',
+  './ai.js',
   './db.js',
   './takeout.js',
   './style.css',
@@ -13,6 +14,9 @@ const SHELL = [
   './icons/icon-192.png',
   './icons/icon-512.png',
 ];
+// 分享連結後幾分鐘內再分享截圖／錄影，就合成同一筆
+const MERGE_WINDOW_MS = 3 * 60 * 1000;
+const MERGEABLE = ['new', 'need-media', 'review', 'error'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -55,41 +59,53 @@ async function handleShare(request) {
   let id = '';
   try {
     const form = await request.formData();
-    const record = await buildRecord(form);
-    id = await FoodDB.addShare(record);
+    const incoming = buildRecord(form);
+    id = await mergeOrAdd(incoming);
   } catch (err) {
     id = await FoodDB.addShare({
       receivedAt: new Date().toISOString(),
       via: 'share-target',
-      error: String(err && err.message || err),
+      status: 'error',
+      error: '接收分享時出錯：' + String((err && err.message) || err),
       fields: {}, files: [],
     });
   }
   return Response.redirect('./?shared=' + encodeURIComponent(id), 303);
 }
 
-async function buildRecord(form) {
+function buildRecord(form) {
   const fields = {};
   const files = [];
-  const keys = [];
   for (const [key, value] of form.entries()) {
-    keys.push(key);
     if (typeof value === 'string') {
-      fields[key] = value;
-    } else {
-      const meta = { field: key, name: value.name, type: value.type, size: value.size };
-      // 只保留圖片（截圖）本身；影片只記檔名、格式、大小，不存檔案
-      if (value.type && value.type.startsWith('image/')) {
-        meta.blob = value;
-      }
-      files.push(meta);
+      if (value) fields[key] = value;
+    } else if (value && value.size) {
+      // 截圖和螢幕錄影都先存起來給 AI 讀；錄影分析完就會刪掉
+      files.push({ field: key, name: value.name, type: value.type, size: value.size, blob: value });
     }
   }
-  return {
-    receivedAt: new Date().toISOString(),
-    via: 'share-target',
-    keys,
-    fields,
-    files,
-  };
+  return { receivedAt: new Date().toISOString(), via: 'share-target', fields, files };
+}
+
+async function mergeOrAdd(incoming) {
+  const list = await FoodDB.listShares();
+  const last = list[0];
+  const now = Date.now();
+  if (last && MERGEABLE.includes(last.status) && now - Date.parse(last.updatedAt || last.receivedAt) < MERGE_WINDOW_MS) {
+    const f = Object.assign({}, last.fields || {});
+    for (const [k, v] of Object.entries(incoming.fields)) {
+      if (!f[k]) f[k] = v;
+      else if (!f[k].includes(v)) f[k] = f[k] + '\n' + v;
+    }
+    last.fields = f;
+    last.files = (last.files || []).concat(incoming.files);
+    last.status = 'new';
+    last.ai = null;
+    last.error = null;
+    last.mergedCount = (last.mergedCount || 1) + 1;
+    last.updatedAt = new Date().toISOString();
+    await FoodDB.putShare(last);
+    return last.id;
+  }
+  return FoodDB.addShare(incoming);
 }

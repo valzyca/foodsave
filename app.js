@@ -1,378 +1,673 @@
-// 美食一鍵存 v0.1：分享實測頁
-const APP_VERSION = '0.1.1';
+// 美食一鍵存 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
+const APP_VERSION = '0.2.0';
+const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 
-const $ = (sel) => document.querySelector(sel);
-const FIELD_LABELS = { title: '標題', text: '文字', url: '連結' };
-
-const PLATFORMS = [
-  { key: 'ig', name: 'Instagram', re: /(^|\.)instagram\.com$|(^|\.)instagr\.am$/ },
-  { key: 'tiktok', name: 'TikTok', re: /(^|\.)tiktok\.com$/ },
-  { key: 'youtube', name: 'YouTube', re: /(^|\.)youtube\.com$|(^|\.)youtu\.be$/ },
-  { key: 'fb', name: 'Facebook', re: /(^|\.)facebook\.com$|(^|\.)fb\.watch$|(^|\.)fb\.com$/ },
-  { key: 'threads', name: 'Threads', re: /(^|\.)threads\.(net|com)$/ },
-  { key: 'xhs', name: '小紅書', re: /(^|\.)xiaohongshu\.com$|(^|\.)xhslink\.com$/ },
-  { key: 'douyin', name: '抖音', re: /(^|\.)douyin\.com$|(^|\.)iesdouyin\.com$/ },
-  { key: 'gmaps', name: 'Google 地圖', re: /^maps\.app\.goo\.gl$|^goo\.gl$|(^|\.)google\.[a-z.]+$/ },
+const CHANGELOG = [
+  ['0.2.0', '2026-12-21', '分享進來自動交給 Gemini 分析截圖、螢幕錄影和 YouTube 影片，列出影片裡的每一家店和建議標籤；確認卡可以勾店、改標籤，確認後自動歸類，每家店都連回原影片。新增地點、標籤、設定三個分頁；分享連結後 3 分鐘內再分享截圖或錄影會合成同一筆；連結自動去掉追蹤參數；備份匯出匯入。'],
+  ['0.1.1', '2026-12-21', '新增「分享全部給 Claude」和每筆的「分享這筆」。'],
+  ['0.1.0', '2026-12-19', '第一版分享實測頁：記錄各平台分享時帶進來的內容、手動貼上、複製報告、讀 Takeout 欄位、離線可開。'],
 ];
 
-function extractUrls(str) {
-  if (!str) return [];
-  const m = str.match(/https?:\/\/[^\s<>"'，。、）)】]+/g) || [];
-  return [...new Set(m)];
-}
-
-function allUrls(rec) {
-  const f = rec.fields || {};
-  const list = [];
-  if (f.url) list.push(f.url.trim());
-  list.push(...extractUrls(f.text), ...extractUrls(f.title));
-  return [...new Set(list)];
-}
-
-function detectPlatform(rec) {
-  for (const u of allUrls(rec)) {
-    try {
-      const host = new URL(u).hostname.toLowerCase();
-      const p = PLATFORMS.find((p) => p.re.test(host));
-      if (p) return p;
-      return { key: 'other', name: host };
-    } catch (_) { /* 不是合法網址 */ }
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'text') el.textContent = v;
+    else el.setAttribute(k, v === true ? '' : v);
   }
-  if ((rec.files || []).length) return { key: 'image', name: '只有圖片' };
-  return { key: 'none', name: '沒有連結' };
-}
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(kid));
+  return el;
+};
+
+// ---------- 共用小工具 ----------
+const PLATFORMS = [
+  { key: 'ig', name: 'IG', re: /(^|\.)instagram\.com$|(^|\.)instagr\.am$/, needsMedia: true },
+  { key: 'tiktok', name: 'TikTok', re: /(^|\.)tiktok\.com$/, needsMedia: true },
+  { key: 'youtube', name: 'YouTube', re: /(^|\.)youtube\.com$|(^|\.)youtu\.be$/, needsMedia: false },
+  { key: 'fb', name: 'Facebook', re: /(^|\.)facebook\.com$|(^|\.)fb\.watch$|(^|\.)fb\.com$/, needsMedia: true },
+  { key: 'threads', name: 'Threads', re: /(^|\.)threads\.(net|com)$/, needsMedia: true },
+  { key: 'xhs', name: '小紅書', re: /(^|\.)xiaohongshu\.com$|(^|\.)xhslink\.com$/, needsMedia: true },
+  { key: 'douyin', name: '抖音', re: /(^|\.)douyin\.com$|(^|\.)iesdouyin\.com$/, needsMedia: true },
+  { key: 'gmaps', name: 'Google 地圖', re: /^maps\.app\.goo\.gl$|^goo\.gl$|(^|\.)google\.[a-z.]+$/, needsMedia: true },
+];
+const TRACKING = /^(utm_\w+|igsh|igshid|dmpr|si|fbclid|gclid|mibextid|is_from_webapp|sender_device|share_\w+|_r|_t|xsec_\w+|feature|pp)$/i;
+
+const FoodUtil = {
+  extractUrls(str) {
+    if (!str) return [];
+    const m = str.match(/https?:\/\/[^\s<>"'，。、）)】]+/g) || [];
+    return [...new Set(m)];
+  },
+  allUrls(rec) {
+    const f = rec.fields || {};
+    const list = [];
+    if (f.url) { const u = FoodUtil.extractUrls(f.url); list.push(...(u.length ? u : [f.url.trim()])); }
+    list.push(...FoodUtil.extractUrls(f.text), ...FoodUtil.extractUrls(f.title));
+    return [...new Set(list)];
+  },
+  cleanUrl(u) {
+    try {
+      const url = new URL(u);
+      for (const k of [...url.searchParams.keys()]) if (TRACKING.test(k)) url.searchParams.delete(k);
+      return url.toString().replace(/\?$/, '');
+    } catch (_) { return u; }
+  },
+  platformOf(rec) {
+    for (const u of FoodUtil.allUrls(rec)) {
+      try {
+        const host = new URL(u).hostname.toLowerCase();
+        const p = PLATFORMS.find((p) => p.re.test(host));
+        return p || { key: 'other', name: host.replace(/^www\./, ''), needsMedia: true };
+      } catch (_) { /* 不是網址 */ }
+    }
+    return null;
+  },
+  hasMedia(rec) {
+    return (rec.files || []).some((f) => f.blob && /^(image|video)\//.test(f.type || f.blob.type || ''));
+  },
+};
+window.FoodUtil = FoodUtil;
 
 function fmtTime(iso) {
   const d = new Date(iso);
   const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
-
 function fmtSize(n) {
   if (n == null) return '';
-  if (n < 1024) return n + ' B';
-  if (n < 1024 * 1024) return Math.round(n / 1024) + ' KB';
+  if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + ' KB';
   return (n / 1024 / 1024).toFixed(1) + ' MB';
 }
-
-function viaLabel(v) {
-  return v === 'manual' ? '手動貼上' : '從分享選單';
-}
-
-// ---------- 報告 ----------
-function reportFor(rec, idx) {
-  const f = rec.fields || {};
-  const p = detectPlatform(rec);
-  const lines = [];
-  lines.push(`#${idx} ${fmtTime(rec.receivedAt)}｜${p.name}｜${viaLabel(rec.via)}`);
-  for (const k of ['title', 'text', 'url']) {
-    const v = f[k];
-    lines.push(`${k}（${FIELD_LABELS[k]}）：${v ? JSON.stringify(v) : '（沒有）'}`);
-  }
-  const extra = Object.keys(f).filter((k) => !FIELD_LABELS[k]);
-  for (const k of extra) lines.push(`${k}：${JSON.stringify(f[k])}`);
-  const urls = allUrls(rec);
-  if (urls.length) lines.push(`找到的連結：${urls.join(' ')}`);
-  const files = rec.files || [];
-  lines.push(files.length
-    ? '檔案：' + files.map((x) => `${x.name || '(無檔名)'}（${x.type || '未知格式'}，${fmtSize(x.size)}）`).join('、')
-    : '檔案：（沒有）');
-  if (rec.error) lines.push(`錯誤：${rec.error}`);
-  return lines.join('\n');
-}
-
-function fullReport(list) {
-  const head = [
-    `美食一鍵存 v${APP_VERSION} 分享實測報告`,
-    `裝置：${navigator.userAgent}`,
-    `共 ${list.length} 筆`,
-    '',
-  ];
-  const ordered = [...list].reverse();
-  return head.join('\n') + ordered.map((r, i) => reportFor(r, i + 1)).join('\n\n');
-}
-
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch (_) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
-  }
-  flash('已複製，可以貼到專案對話裡。');
-}
-
-// 用 Android 分享選單把報告（和截圖）傳到 Claude App
-async function shareToClaude(text, recs) {
-  if (!navigator.share) {
-    await copyText(text);
-    return;
-  }
-  const files = [];
-  recs.forEach((rec) => (rec.files || []).forEach((f) => {
-    if (f.blob) files.push(new File([f.blob], f.name || 'screenshot.png', { type: f.type || f.blob.type }));
-  }));
-  const data = { title: '美食一鍵存 分享實測報告', text };
-  if (files.length && navigator.canShare && navigator.canShare({ files })) data.files = files;
-  try {
-    await navigator.share(data);
-  } catch (err) {
-    if (err && err.name === 'AbortError') return; // 使用者自己取消
-    // 帶檔案分享失敗時，改成只分享文字
-    if (data.files) {
-      try { await navigator.share({ title: data.title, text }); return; } catch (e2) { if (e2 && e2.name === 'AbortError') return; }
-    }
-    await copyText(text);
-    flash('這台手機無法直接分享，已改成複製，請貼到 Claude。');
-  }
-}
-
-function flash(msg) {
+function flash(msg, ms = 4000) {
   const el = $('#flash');
   el.textContent = msg;
   el.hidden = false;
   clearTimeout(flash.t);
-  flash.t = setTimeout(() => { el.hidden = true; }, 4000);
+  flash.t = setTimeout(() => { el.hidden = true; }, ms);
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); } catch (_) {
+    const ta = h('textarea'); ta.value = text; document.body.append(ta); ta.select(); document.execCommand('copy'); ta.remove();
+  }
+  flash('已複製。');
+}
+// 刪除類按鈕：按一次變「再按一次確認」
+function confirmButton(label, onConfirm, cls = 'danger') {
+  const b = h('button', { class: cls, text: label });
+  b.addEventListener('click', () => {
+    if (b.dataset.armed === '1') { b.dataset.armed = ''; onConfirm(); return; }
+    b.dataset.armed = '1'; b.textContent = '再按一次確認';
+    setTimeout(() => { b.dataset.armed = ''; b.textContent = label; }, 4000);
+  });
+  return b;
 }
 
-// ---------- 畫面 ----------
-const objectUrls = [];
+// ---------- 標籤 ----------
+const TAG_GROUPS = [
+  ['region', '地區'], ['category', '類別'], ['item', '品項'], ['scene', '情境'], ['price', '價位'], ['status', '狀態'], ['source', '來源'],
+];
+const TAG_LABEL = Object.fromEntries(TAG_GROUPS);
+const STATUSES = ['想去', '去過', '最愛'];
 
-async function render(highlightId) {
+function emptyTags() { return Object.fromEntries(TAG_GROUPS.map(([g]) => [g, []])); }
+function uniq(arr) { return [...new Set(arr.map((s) => String(s || '').trim()).filter(Boolean))]; }
+
+function draftFromAI(p, share) {
+  const platform = FoodUtil.platformOf(share);
+  const tags = emptyTags();
+  tags.region = uniq([p.country, p.city, p.district]);
+  tags.category = uniq([p.category]);
+  tags.item = uniq(p.items || []);
+  tags.scene = uniq(p.scenes || []);
+  tags.price = p.price && p.price !== '不確定' ? [p.price] : [];
+  tags.status = ['想去'];
+  tags.source = uniq([platform && platform.name, share.ai && share.ai.creator]);
+  return {
+    checked: (p.confidence == null ? 1 : p.confidence) >= 0.5,
+    name: p.name || '', branch: p.branch || '', address: p.address || '', phone: p.phone || '',
+    eventTime: p.eventTime || '', evidence: p.evidence || '', confidence: p.confidence,
+    tags,
+  };
+}
+
+// 可編輯的標籤區：點 × 刪除，下面可以新增
+function tagEditor(tags, onChange, { groups = TAG_GROUPS.filter(([g]) => g !== 'status') } = {}) {
+  const box = h('div', { class: 'tag-editor' });
+  const draw = () => {
+    box.innerHTML = '';
+    for (const [g, label] of groups) {
+      const row = h('div', { class: 'tag-row' }, h('span', { class: 'tag-group', text: label }));
+      for (const v of tags[g] || []) {
+        row.append(h('span', { class: 'chip tag-' + g }, v,
+          h('button', { class: 'x', 'aria-label': '刪除 ' + v, text: '×', onclick: () => { tags[g] = tags[g].filter((x) => x !== v); onChange(); draw(); } })));
+      }
+      box.append(row);
+    }
+    const sel = h('select', {}, ...groups.map(([g, l]) => h('option', { value: g, text: l })));
+    sel.value = 'scene';
+    const input = h('input', { placeholder: '新增標籤', enterkeyhint: 'done' });
+    const add = () => {
+      const v = input.value.trim();
+      if (!v) return;
+      tags[sel.value] = uniq([...(tags[sel.value] || []), ...v.split(/[,，、\s]+/)]);
+      input.value = '';
+      onChange(); draw();
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    box.append(h('div', { class: 'tag-add' }, sel, input, h('button', { text: '加', onclick: add })));
+  };
+  draw();
+  return box;
+}
+
+// ---------- 收件匣 ----------
+const progress = new Map(); // shareId → 進度文字（只在畫面上）
+let processing = false;
+
+const STATUS_TEXT = {
+  'new': '等待分析', 'analyzing': '分析中', 'need-media': '需要截圖或錄影', 'review': '請確認', 'error': '分析失敗', 'done': '已存', 'skipped': '已略過',
+};
+
+async function settings() {
+  return {
+    key: await FoodDB.getSetting('geminiKey', ''),
+    model: await FoodDB.getSetting('geminiModel', DEFAULT_MODEL),
+    auto: await FoodDB.getSetting('autoAnalyze', true),
+  };
+}
+
+async function processQueue() {
+  if (processing) return;
+  processing = true;
+  try {
+    const s = await settings();
+    $('#key-warning').hidden = !!s.key;
+    const list = (await FoodDB.listShares()).reverse();
+    for (const share of list) {
+      if (share.status !== 'new') continue;
+      const platform = FoodUtil.platformOf(share);
+      const canAnalyze = FoodUtil.hasMedia(share) || (platform && platform.key === 'youtube');
+      if (!canAnalyze) {
+        share.status = 'need-media';
+        await FoodDB.putShare(share);
+        continue;
+      }
+      if (s.key && s.auto) await analyzeShare(share.id);
+    }
+  } finally {
+    processing = false;
+    renderInbox();
+  }
+}
+
+async function analyzeShare(id, { force } = {}) {
+  const share = await FoodDB.getShare(id);
+  if (!share) return;
+  const s = await settings();
+  if (!s.key) { flash('請先到「設定」輸入 Gemini 金鑰。'); go('settings'); return; }
+  share.status = 'analyzing';
+  share.error = null;
+  await FoodDB.putShare(share);
+  progress.set(id, 'AI 分析中…');
+  renderInbox();
+  try {
+    const out = await FoodAI.analyze(share, {
+      key: s.key, model: s.model,
+      onStatus: (t) => { progress.set(id, t); const el = $(`[data-share="${id}"] .progress`); if (el) el.textContent = t; },
+    });
+    share.ai = out;
+    share.drafts = out.places.map((p) => draftFromAI(p, share));
+    share.status = 'review';
+    // 錄影分析完就不留檔案（只記資訊），截圖保留
+    for (const f of share.files || []) {
+      if (f.blob && /^video\//.test(f.type || '')) { f.blob = null; f.dropped = true; }
+    }
+  } catch (err) {
+    share.status = 'error';
+    share.error = String((err && err.message) || err);
+  }
+  progress.delete(id);
+  share.updatedAt = new Date().toISOString();
+  await FoodDB.putShare(share);
+  if (force) renderInbox();
+}
+
+async function confirmShare(share) {
+  const chosen = (share.drafts || []).filter((d) => d.checked && d.name.trim());
+  if (!chosen.length) { flash('請至少勾一家，或按「略過」。'); return; }
+  const places = await FoodDB.listPlaces();
+  const ids = [];
+  for (const d of chosen) {
+    const p = await upsertPlace(places, d, share);
+    ids.push(p.id);
+  }
+  share.status = 'done';
+  share.savedPlaceIds = ids;
+  share.updatedAt = new Date().toISOString();
+  await FoodDB.putShare(share);
+  flash(`已存 ${chosen.length} 家，到「地點」可以看到。`);
+  renderAll();
+}
+
+function normName(s) { return String(s || '').replace(/[\s()（）［］\[\]・·]/g, '').toLowerCase(); }
+
+async function upsertPlace(places, d, share) {
+  const platform = FoodUtil.platformOf(share);
+  const urls = FoodUtil.allUrls(share).map(FoodUtil.cleanUrl);
+  const source = {
+    shareId: share.id,
+    url: urls[0] || '',
+    platform: platform ? platform.name : '截圖',
+    creator: (share.ai && share.ai.creator) || '',
+    summary: (share.ai && share.ai.summary) || '',
+    savedAt: new Date().toISOString(),
+  };
+  const district = (d.tags.region || [])[2] || '';
+  const found = places.find((p) => normName(p.name) === normName(d.name)
+    && (!p.branch || !d.branch || normName(p.branch) === normName(d.branch))
+    && (!district || !(p.tags.region || [])[2] || (p.tags.region || [])[2] === district));
+  const now = new Date().toISOString();
+  if (found) {
+    for (const [g] of TAG_GROUPS) found.tags[g] = uniq([...(found.tags[g] || []), ...(d.tags[g] || [])]);
+    if (!found.address && d.address) found.address = d.address;
+    if (!found.branch && d.branch) found.branch = d.branch;
+    if (d.eventTime) found.eventTime = d.eventTime;
+    if (!found.sources.some((s) => s.shareId === share.id)) found.sources.push(source);
+    found.updatedAt = now;
+    await FoodDB.putPlace(found);
+    return found;
+  }
+  const p = {
+    id: FoodDB.newId(), name: d.name.trim(), branch: d.branch.trim(), address: d.address.trim(), phone: d.phone || '',
+    eventTime: d.eventTime || '', tags: JSON.parse(JSON.stringify(d.tags)), note: '', sources: [source], createdAt: now, updatedAt: now,
+  };
+  if (!p.tags.status.length) p.tags.status = ['想去'];
+  places.push(p);
+  await FoodDB.putPlace(p);
+  return p;
+}
+
+const objectUrls = [];
+function blobUrl(b) { const u = URL.createObjectURL(b); objectUrls.push(u); return u; }
+
+async function renderInbox() {
   objectUrls.splice(0).forEach((u) => URL.revokeObjectURL(u));
   const list = await FoodDB.listShares();
-  $('#count').textContent = list.length ? `（${list.length} 筆）` : '';
-  renderSummary(list);
+  const open = list.filter((s) => !['done', 'skipped'].includes(s.status));
+  const closed = list.filter((s) => ['done', 'skipped'].includes(s.status)).slice(0, 15);
+  const n = $('#inbox-n');
+  const pending = open.filter((s) => s.status !== 'analyzing').length;
+  n.hidden = !pending; n.textContent = pending;
 
-  const box = $('#list');
+  const box = $('#inbox-list');
   box.innerHTML = '';
-  if (!list.length) {
-    box.innerHTML = '<p class="muted">還沒有紀錄。到短影音 App 按分享，選「美食一鍵存」。</p>';
-    return;
+  if (!open.length) {
+    box.append(h('div', { class: 'card empty' },
+      h('p', { text: '沒有待處理的分享。' }),
+      h('p', { class: 'muted', text: '在 IG、TikTok、YouTube 等 App 看到美食影片時按「分享」→「美食一鍵存」。IG 和 Threads 只會傳網址，請接著再分享一張展開貼文說明的截圖，或一段螢幕錄影。' })));
   }
-  const tpl = $('#share-tpl');
-  list.forEach((rec, i) => {
-    const node = tpl.content.firstElementChild.cloneNode(true);
-    const p = detectPlatform(rec);
-    const badge = node.querySelector('.platform');
-    badge.textContent = p.name;
-    badge.classList.add(p.key);
-    node.querySelector('.via').textContent = viaLabel(rec.via);
-    node.querySelector('time').textContent = fmtTime(rec.receivedAt);
-    if (rec.id === highlightId) node.classList.add('highlight');
+  for (const s of open) box.append(shareCard(s));
+  if (closed.length) {
+    const det = h('details', { class: 'card closed-list' }, h('summary', { text: `最近處理過的（${closed.length}）` }));
+    for (const s of closed) det.append(shareCard(s, true));
+    box.append(det);
+  }
+}
 
-    const dl = node.querySelector('.fields');
-    const f = rec.fields || {};
-    const keys = ['title', 'text', 'url', ...Object.keys(f).filter((k) => !FIELD_LABELS[k])];
-    for (const k of keys) {
-      const dt = document.createElement('dt');
-      dt.textContent = FIELD_LABELS[k] || k;
-      const dd = document.createElement('dd');
-      if (f[k]) dd.textContent = f[k];
-      else { dd.textContent = '（沒有）'; dd.classList.add('empty'); }
-      dl.append(dt, dd);
-    }
-    const urls = allUrls(rec);
-    if (urls.length) {
-      const dt = document.createElement('dt');
-      dt.textContent = '找到連結';
-      const dd = document.createElement('dd');
-      urls.forEach((u, j) => {
-        const a = document.createElement('a');
-        a.href = u; a.textContent = u; a.target = '_blank'; a.rel = 'noopener';
-        if (j) dd.append(document.createElement('br'));
-        dd.append(a);
-      });
-      dl.append(dt, dd);
-    }
-    if (rec.error) {
-      const dt = document.createElement('dt'); dt.textContent = '錯誤';
-      const dd = document.createElement('dd'); dd.textContent = rec.error;
-      dl.append(dt, dd);
-    }
+function shareCard(share, compact) {
+  const platform = FoodUtil.platformOf(share);
+  const urls = FoodUtil.allUrls(share).map(FoodUtil.cleanUrl);
+  const card = h('article', { class: 'card share st-' + share.status, 'data-share': share.id });
+  card.append(h('div', { class: 'share-head' },
+    h('span', { class: 'badge p-' + (platform ? platform.key : 'image'), text: platform ? platform.name : '截圖／錄影' }),
+    h('span', { class: 'state', text: STATUS_TEXT[share.status] || share.status }),
+    h('time', { class: 'muted', text: fmtTime(share.receivedAt) })));
 
-    const filesBox = node.querySelector('.files');
-    for (const file of rec.files || []) {
-      const fig = document.createElement('figure');
-      if (file.blob) {
-        const img = document.createElement('img');
-        const u = URL.createObjectURL(file.blob);
-        objectUrls.push(u);
-        img.src = u; img.alt = file.name || '分享的圖片'; img.loading = 'lazy';
-        fig.append(img);
-      }
-      const cap = document.createElement('figcaption');
-      cap.textContent = `${file.name || '(無檔名)'}・${file.type || '未知'}・${fmtSize(file.size)}`
-        + (file.blob ? '' : '（只記資訊，沒存檔）');
-      fig.append(cap);
-      filesBox.append(fig);
+  if (urls.length) {
+    card.append(h('div', { class: 'links' }, ...urls.map((u) => h('a', { href: u, target: '_blank', rel: 'noopener', text: u }))));
+  }
+  const files = share.files || [];
+  if (files.length && !compact) {
+    const fb = h('div', { class: 'files' });
+    for (const f of files) {
+      if (f.blob && /^image\//.test(f.type || '')) fb.append(h('img', { src: blobUrl(f.blob), alt: '截圖', loading: 'lazy' }));
+      else fb.append(h('span', { class: 'file-meta', text: `${/^video\//.test(f.type || '') ? '🎬 錄影' : '檔案'} ${fmtSize(f.size)}${f.dropped ? '（已分析，未保留）' : ''}` }));
     }
+    card.append(fb);
+  }
 
-    node.querySelector('.share-one').addEventListener('click', () => shareToClaude(reportFor(rec, list.length - i), [rec]));
-    node.querySelector('.copy-one').addEventListener('click', () => copyText(reportFor(rec, list.length - i)));
-    node.querySelector('.del').addEventListener('click', async () => {
-      await FoodDB.deleteShare(rec.id);
-      render();
-    });
-    box.append(node);
+  const actions = h('div', { class: 'actions small' });
+  if (compact) {
+    if (share.status === 'done') card.append(h('p', { class: 'muted', text: `存了 ${(share.savedPlaceIds || []).length} 家。${share.ai && share.ai.summary ? share.ai.summary : ''}` }));
+    actions.append(confirmButton('刪除', async () => { await FoodDB.deleteShare(share.id); renderInbox(); }));
+    card.append(actions);
+    return card;
+  }
+
+  if (share.status === 'analyzing') {
+    card.append(h('p', { class: 'progress', text: progress.get(share.id) || 'AI 分析中…' }));
+  } else if (share.status === 'need-media') {
+    card.append(h('p', { class: 'hint', text: `${platform ? platform.name : '這個平台'} 只傳來網址，AI 看不到影片內容。請在 3 分鐘內回到影片，展開貼文說明後截一張圖（或錄一段螢幕），再分享給「美食一鍵存」，會自動合到這一筆。` }));
+    actions.append(h('button', { text: '從相簿補截圖或錄影', onclick: () => pickMediaFor(share) }));
+    actions.append(h('button', { text: '只用網址分析', onclick: () => analyzeShare(share.id, { force: true }) }));
+  } else if (share.status === 'new') {
+    actions.append(h('button', { class: 'primary', text: '開始分析', onclick: () => analyzeShare(share.id, { force: true }) }));
+  } else if (share.status === 'error') {
+    card.append(h('p', { class: 'error', text: share.error || '分析失敗' }));
+    actions.append(h('button', { class: 'primary', text: '重新分析', onclick: () => analyzeShare(share.id, { force: true }) }));
+  } else if (share.status === 'review') {
+    card.append(reviewBlock(share));
+  }
+
+  if (share.status === 'review') {
+    actions.append(h('button', { class: 'primary', text: '存入勾選的店', onclick: () => confirmShare(share) }));
+    actions.append(h('button', { text: '重新分析', onclick: () => analyzeShare(share.id, { force: true }) }));
+  }
+  if (share.status !== 'analyzing') {
+    actions.append(h('button', { text: '略過', onclick: async () => { share.status = 'skipped'; await FoodDB.putShare(share); renderInbox(); } }));
+    actions.append(confirmButton('刪除', async () => { await FoodDB.deleteShare(share.id); renderInbox(); }));
+  }
+  card.append(actions);
+
+  const raw = h('details', { class: 'raw' }, h('summary', { text: '原始分享內容' }),
+    h('pre', { text: rawReport(share) }),
+    h('button', { text: '複製', onclick: () => copyText(rawReport(share)) }));
+  card.append(raw);
+  return card;
+}
+
+function rawReport(share) {
+  const f = share.fields || {};
+  const lines = [`收到：${share.receivedAt}（${share.via === 'manual' ? '手動加入' : '分享選單'}${share.mergedCount ? `，合併 ${share.mergedCount} 次分享` : ''}）`];
+  for (const k of ['title', 'text', 'url']) lines.push(`${k}：${f[k] ? JSON.stringify(f[k]) : '（沒有）'}`);
+  for (const x of share.files || []) lines.push(`檔案：${x.name || ''}（${x.type || '未知'}，${fmtSize(x.size)}）`);
+  if (share.ai) {
+    lines.push(`AI 模型：${share.ai.model}`);
+    if (share.ai.usage) lines.push(`用量：輸入 ${share.ai.usage.promptTokenCount || '?'} token，輸出 ${share.ai.usage.candidatesTokenCount || '?'} token`);
+  }
+  if (share.error) lines.push('錯誤：' + share.error);
+  return lines.join('\n');
+}
+
+function reviewBlock(share) {
+  const ai = share.ai || {};
+  const wrap = h('div', { class: 'review' });
+  if (ai.summary) wrap.append(h('p', { class: 'summary', text: ai.summary }));
+  if (!share.drafts || !share.drafts.length) {
+    wrap.append(h('p', { class: 'hint', text: ai.needMore || 'AI 沒找到店家。可以補一張展開貼文說明的截圖再分析。' }));
+    return wrap;
+  }
+  if (ai.needMore) wrap.append(h('p', { class: 'muted', text: '提醒：' + ai.needMore }));
+  const save = () => FoodDB.putShare(share);
+  share.drafts.forEach((d) => {
+    const cand = h('div', { class: 'cand' + (d.checked ? '' : ' off') });
+    const cb = h('input', { type: 'checkbox' });
+    cb.checked = d.checked;
+    cb.addEventListener('change', () => { d.checked = cb.checked; cand.classList.toggle('off', !d.checked); save(); });
+    const field = (key, ph) => {
+      const i = h('input', { value: d[key] || '', placeholder: ph });
+      i.addEventListener('change', () => { d[key] = i.value; save(); });
+      return i;
+    };
+    cand.append(h('label', { class: 'cand-head' }, cb, h('span', { text: '存這家' }),
+      d.confidence != null && d.confidence < 0.7 ? h('span', { class: 'low', text: '不太確定' }) : null));
+    cand.append(h('div', { class: 'grid2' }, field('name', '店名'), field('branch', '分店')));
+    cand.append(field('address', '地址'));
+    if (d.eventTime) cand.append(h('div', { class: 'event' }, h('b', { text: '限時出現：' }), field('eventTime', '日期時段')));
+    if (d.evidence) cand.append(h('p', { class: 'muted', text: '依據：' + d.evidence }));
+    cand.append(tagEditor(d.tags, save));
+    wrap.append(cand);
   });
-
-  if (highlightId) {
-    const el = box.querySelector('.highlight');
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
+  return wrap;
 }
 
-function renderSummary(list) {
-  const box = $('#summary');
-  if (!list.length) { box.innerHTML = '<p class="muted">還沒有分享紀錄。</p>'; return; }
-  const groups = new Map();
-  for (const rec of list) {
-    const p = detectPlatform(rec);
-    const g = groups.get(p.name) || { n: 0, title: 0, text: 0, url: 0, urlInText: 0, image: 0, video: 0 };
-    const f = rec.fields || {};
-    g.n++;
-    if (f.title) g.title++;
-    if (f.text) g.text++;
-    if (f.url) g.url++;
-    if (extractUrls(f.text).length) g.urlInText++;
-    if ((rec.files || []).some((x) => (x.type || '').startsWith('image/'))) g.image++;
-    if ((rec.files || []).some((x) => (x.type || '').startsWith('video/'))) g.video++;
-    groups.set(p.name, g);
-  }
-  const cell = (k, n) => `<td class="${k ? 'yes' : 'no'}">${k ? `有 ${k}/${n}` : '—'}</td>`;
-  let html = '<div class="scroll"><table><tr><th>來源</th><th>筆數</th><th>標題</th><th>文字</th><th>連結欄</th><th>文字裡有連結</th><th>圖片</th><th>影片檔</th></tr>';
-  for (const [name, g] of groups) {
-    html += `<tr><td>${escapeHtml(name)}</td><td>${g.n}</td>${cell(g.title, g.n)}${cell(g.text, g.n)}${cell(g.url, g.n)}${cell(g.urlInText, g.n)}${cell(g.image, g.n)}${cell(g.video, g.n)}</tr>`;
-  }
-  html += '</table></div><p class="muted">很多 App 會把連結放在「文字」裡而不是「連結」欄，所以兩欄都列出來。</p>';
-  box.innerHTML = html;
+function pickMediaFor(share) {
+  const input = h('input', { type: 'file', accept: 'image/*,video/*', multiple: true });
+  input.addEventListener('change', async () => {
+    const files = [...input.files];
+    if (!files.length) return;
+    share.files = (share.files || []).concat(files.map((f) => ({ field: 'manual', name: f.name, type: f.type, size: f.size, blob: f })));
+    share.status = 'new';
+    share.updatedAt = new Date().toISOString();
+    await FoodDB.putShare(share);
+    processQueue();
+  });
+  input.click();
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
-
-// ---------- 手動貼上 ----------
 async function saveManual() {
   const text = $('#manual-text').value.trim();
   const picked = [...$('#manual-files').files];
   if (!text && !picked.length) { flash('先貼上連結或選一張截圖。'); return; }
-  const files = picked.map((f) => ({ field: 'manual', name: f.name, type: f.type, size: f.size, blob: f }));
-  const id = await FoodDB.addShare({
+  await FoodDB.addShare({
     receivedAt: new Date().toISOString(),
     via: 'manual',
-    keys: ['text'],
     fields: text ? { text } : {},
-    files,
+    files: picked.map((f) => ({ field: 'manual', name: f.name, type: f.type, size: f.size, blob: f })),
   });
   $('#manual-text').value = '';
   $('#manual-files').value = '';
-  flash('已存成一筆紀錄。');
-  render(id);
+  processQueue();
 }
 
-// ---------- Takeout ----------
+// ---------- 地點 ----------
+let filters = []; // [{g, v}]
+
+function mapsUrl(p) {
+  const q = [p.name, p.branch, p.address].filter(Boolean).join(' ');
+  return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q);
+}
+
+async function renderPlaces() {
+  const all = await FoodDB.listPlaces();
+  const q = $('#place-search').value.trim().toLowerCase();
+  const af = $('#active-filters');
+  af.innerHTML = '';
+  for (const f of filters) {
+    af.append(h('span', { class: 'chip active tag-' + f.g }, `${TAG_LABEL[f.g]}：${f.v}`,
+      h('button', { class: 'x', text: '×', 'aria-label': '移除篩選', onclick: () => { filters = filters.filter((x) => x !== f); renderPlaces(); } })));
+  }
+  const list = all.filter((p) => filters.every((f) => (p.tags[f.g] || []).includes(f.v))
+    && (!q || [p.name, p.branch, p.address, ...Object.values(p.tags).flat(), ...p.sources.map((s) => s.summary)].join(' ').toLowerCase().includes(q)));
+  const box = $('#places-list');
+  box.innerHTML = '';
+  box.append(h('p', { class: 'muted count', text: `${list.length} 個地點${filters.length || q ? `（共 ${all.length}）` : ''}` }));
+  if (!all.length) box.append(h('div', { class: 'card empty', text: '還沒有地點。分享影片進來、在收件匣確認後就會出現在這裡。' }));
+  for (const p of list) box.append(placeCard(p));
+}
+
+function placeCard(p) {
+  const card = h('article', { class: 'card place' });
+  card.append(h('div', { class: 'place-head' },
+    h('h3', { text: p.name + (p.branch ? ' ' + p.branch : '') }),
+    statusPicker(p)));
+  if (p.address) card.append(h('p', { class: 'addr', text: p.address }));
+  if (p.eventTime) card.append(h('p', { class: 'event', text: '限時出現：' + p.eventTime }));
+  const chips = h('div', { class: 'chips' });
+  for (const [g] of TAG_GROUPS) {
+    if (g === 'status') continue;
+    for (const v of p.tags[g] || []) {
+      chips.append(h('button', { class: 'chip tag-' + g, text: v, onclick: () => addFilter(g, v) }));
+    }
+  }
+  card.append(chips);
+  const srcs = h('div', { class: 'sources' });
+  for (const s of p.sources) {
+    srcs.append(s.url
+      ? h('a', { href: s.url, target: '_blank', rel: 'noopener', class: 'src' }, `▶ ${s.platform}${s.creator ? ' @' + s.creator : ''}`)
+      : h('span', { class: 'src muted', text: `🖼 ${s.platform}（只有截圖）` }));
+  }
+  card.append(srcs);
+  const editBox = h('div', { class: 'edit-box', hidden: true });
+  const actions = h('div', { class: 'actions small' },
+    h('a', { class: 'button-like primary', href: mapsUrl(p), target: '_blank', rel: 'noopener', text: '開 Google 地圖' }),
+    h('button', { text: '編輯標籤', onclick: () => {
+      editBox.hidden = !editBox.hidden;
+      if (!editBox.hidden && !editBox.firstChild) {
+        editBox.append(tagEditor(p.tags, async () => { p.updatedAt = new Date().toISOString(); await FoodDB.putPlace(p); }));
+        editBox.append(h('button', { text: '完成', onclick: () => renderPlaces() }));
+      }
+    } }),
+    confirmButton('刪除', async () => { await FoodDB.deletePlace(p.id); renderPlaces(); }));
+  card.append(actions, editBox);
+  return card;
+}
+
+function statusPicker(p) {
+  const sel = h('select', { class: 'status-pick' }, ...STATUSES.map((s) => h('option', { value: s, text: s })));
+  sel.value = (p.tags.status || [])[0] || '想去';
+  sel.addEventListener('change', async () => { p.tags.status = [sel.value]; p.updatedAt = new Date().toISOString(); await FoodDB.putPlace(p); });
+  return sel;
+}
+
+function addFilter(g, v) {
+  if (!filters.some((f) => f.g === g && f.v === v)) filters.push({ g, v });
+  go('places');
+}
+
+// ---------- 標籤 ----------
+async function renderTags() {
+  const all = await FoodDB.listPlaces();
+  const box = $('#tags-list');
+  box.innerHTML = '';
+  if (!all.length) { box.append(h('div', { class: 'card empty', text: '還沒有標籤。存了地點以後，這裡會依地區、類別、品項、情境等列出所有標籤。' })); return; }
+  for (const [g, label] of TAG_GROUPS) {
+    const counts = new Map();
+    for (const p of all) for (const v of p.tags[g] || []) counts.set(v, (counts.get(v) || 0) + 1);
+    if (!counts.size) continue;
+    const sec = h('section', { class: 'card' }, h('h2', { text: label }));
+    const chips = h('div', { class: 'chips' });
+    [...counts.entries()].sort((a, b) => b[1] - a[1]).forEach(([v, n]) => {
+      chips.append(h('button', { class: 'chip tag-' + g, onclick: () => { filters = [{ g, v }]; go('places'); } }, v, h('span', { class: 'n', text: n })));
+    });
+    sec.append(chips);
+    box.append(sec);
+  }
+}
+
+// ---------- 設定 ----------
+async function renderSettings() {
+  const s = await settings();
+  $('#gemini-key').value = s.key;
+  $('#gemini-model').value = s.model;
+  $('#auto-analyze').checked = s.auto;
+  $('#key-status').textContent = s.key ? '已有金鑰。' : '還沒輸入金鑰。';
+}
+
+async function saveKey() {
+  const key = $('#gemini-key').value.trim();
+  const model = $('#gemini-model').value.trim() || DEFAULT_MODEL;
+  await FoodDB.setSetting('geminiKey', key);
+  await FoodDB.setSetting('geminiModel', model);
+  await FoodDB.setSetting('autoAnalyze', $('#auto-analyze').checked);
+  const st = $('#key-status');
+  if (!key) { st.textContent = '已清除金鑰。'; return; }
+  st.textContent = '測試中…';
+  try {
+    await FoodAI.testKey(key);
+    st.textContent = '✓ 金鑰可以用。';
+    st.className = 'ok';
+    processQueue();
+  } catch (err) {
+    st.textContent = '✗ ' + err.message;
+    st.className = 'error';
+  }
+}
+
+async function exportBackup() {
+  const shares = (await FoodDB.listShares()).map((s) => Object.assign({}, s, {
+    files: (s.files || []).map((f) => ({ name: f.name, type: f.type, size: f.size })),
+  }));
+  const data = { app: 'foodsave', version: APP_VERSION, exportedAt: new Date().toISOString(), places: await FoodDB.listPlaces(), shares };
+  const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
+  const a = h('a', { href: URL.createObjectURL(blob), download: `foodsave-backup-${new Date().toISOString().slice(0, 10)}.json` });
+  document.body.append(a); a.click(); a.remove();
+  flash('已匯出備份檔，記得存到雲端硬碟。');
+}
+
+async function importBackup(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.app !== 'foodsave') throw new Error('這不是美食一鍵存的備份檔');
+    for (const p of data.places || []) await FoodDB.putPlace(p);
+    for (const s of data.shares || []) if (!(await FoodDB.getShare(s.id))) await FoodDB.putShare(s);
+    flash(`已匯入 ${(data.places || []).length} 個地點。`);
+    renderAll();
+  } catch (err) {
+    flash('匯入失敗：' + err.message, 6000);
+  }
+}
+
 async function inspectTakeout() {
   const files = [...$('#takeout-files').files];
   const out = $('#takeout-result');
   if (!files.length) return;
-  out.innerHTML = '<p class="muted">讀取中…</p>';
+  out.textContent = '讀取中…';
   try {
     const { csvs, others } = await Takeout.inspect(files);
-    let html = `<p>找到 <b>${csvs.length}</b> 個 CSV，共 <b>${csvs.reduce((s, c) => s + c.rowCount, 0)}</b> 列。`;
-    if (others.length) html += ` 另外有 ${others.length} 個其他檔案。`;
-    html += '</p><button id="copy-takeout" class="primary">複製欄位報告</button>'
-      + '<p class="muted">欄位報告只有檔名、列數、欄位名稱和每欄有填的列數，不含店名和網址。</p>';
-    for (const c of csvs) {
-      html += `<div class="tk-file"><h3>${escapeHtml(c.name)}（${c.rowCount} 列）</h3><div class="scroll"><table><tr>`;
-      html += c.header.map((h, i) => `<th>${escapeHtml(h)}<br><span class="muted">有填 ${c.filled[i]}</span></th>`).join('');
-      html += '</tr>';
-      for (const r of c.sample) html += '<tr>' + c.header.map((_, i) => `<td>${escapeHtml((r[i] || '').slice(0, 120))}</td>`).join('') + '</tr>';
-      html += '</table></div></div>';
-    }
-    if (others.length) html += `<p class="muted">其他檔案：${others.map(escapeHtml).join('、')}</p>`;
-    out.innerHTML = html;
-    $('#copy-takeout').addEventListener('click', () => {
-      const lines = [`Takeout 欄位報告（美食一鍵存 v${APP_VERSION}）`, `CSV 數：${csvs.length}`];
-      for (const c of csvs) {
-        lines.push(`- ${c.name}：${c.rowCount} 列；欄位：${c.header.map((h, i) => `${h}（有填 ${c.filled[i]}）`).join('、')}`);
-      }
-      if (others.length) lines.push(`其他檔案：${others.join('、')}`);
-      copyText(lines.join('\n'));
-    });
+    out.innerHTML = '';
+    out.append(h('p', { text: `找到 ${csvs.length} 個 CSV，共 ${csvs.reduce((s, c) => s + c.rowCount, 0)} 列。` }));
+    const lines = [`Takeout 欄位報告（美食一鍵存 v${APP_VERSION}）`, `CSV 數：${csvs.length}`];
+    for (const c of csvs) lines.push(`- ${c.name}：${c.rowCount} 列；欄位：${c.header.map((x, i) => `${x}（有填 ${c.filled[i]}）`).join('、')}`);
+    if (others.length) lines.push('其他檔案：' + others.join('、'));
+    out.append(h('button', { class: 'primary', text: '複製欄位報告', onclick: () => copyText(lines.join('\n')) }));
+    out.append(h('pre', { text: lines.join('\n') }));
   } catch (err) {
-    out.innerHTML = `<p class="danger">讀不了：${escapeHtml(err.message || err)}</p>`;
+    out.textContent = '讀不了：' + (err.message || err);
   }
 }
 
+// ---------- 分頁 ----------
+function go(view) {
+  for (const v of ['inbox', 'places', 'tags', 'settings']) $('#view-' + v).hidden = v !== view;
+  $$('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.go === view));
+  if (view === 'inbox') renderInbox();
+  if (view === 'places') renderPlaces();
+  if (view === 'tags') renderTags();
+  if (view === 'settings') renderSettings();
+  window.scrollTo(0, 0);
+}
+function renderAll() { renderInbox(); renderPlaces(); renderTags(); }
+
 // ---------- 安裝 ----------
 let deferredPrompt = null;
-window.addEventListener('beforeinstallprompt', (e) => {
-  e.preventDefault();
-  deferredPrompt = e;
-  $('#install-btn').hidden = false;
-});
-window.addEventListener('appinstalled', () => {
-  $('#install-btn').hidden = true;
-  flash('安裝好了。之後從主畫面圖示開，分享選單裡也會出現「美食一鍵存」。');
-});
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; $('#install-btn').hidden = false; });
 
 // ---------- 啟動 ----------
-function init() {
+async function init() {
   $('#ver').textContent = 'v' + APP_VERSION;
-  if (window.matchMedia('(display-mode: standalone)').matches) $('#installed-note').hidden = false;
-
+  $('#changelog').append(...CHANGELOG.map(([v, d, t]) => h('p', {}, h('b', { text: `v${v}（${d}）` }), '：' + t)));
+  $$('[data-go]').forEach((b) => b.addEventListener('click', () => go(b.dataset.go)));
+  $('#manual-save').addEventListener('click', saveManual);
+  $('#place-search').addEventListener('input', () => renderPlaces());
+  $('#save-key').addEventListener('click', saveKey);
+  $('#export-backup').addEventListener('click', exportBackup);
+  $('#import-backup').addEventListener('change', (e) => e.target.files[0] && importBackup(e.target.files[0]));
+  $('#takeout-files').addEventListener('change', inspectTakeout);
   $('#install-btn').addEventListener('click', async () => {
     if (!deferredPrompt) return;
-    deferredPrompt.prompt();
-    await deferredPrompt.userChoice;
-    deferredPrompt = null;
-    $('#install-btn').hidden = true;
+    deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; $('#install-btn').hidden = true;
   });
 
-  $('#share-all').addEventListener('click', async () => {
-    const list = await FoodDB.listShares();
-    if (!list.length) { flash('還沒有紀錄可以分享。'); return; }
-    shareToClaude(fullReport(list), list);
-  });
-
-  $('#copy-all').addEventListener('click', async () => {
-    const list = await FoodDB.listShares();
-    if (!list.length) { flash('還沒有紀錄可以複製。'); return; }
-    copyText(fullReport(list));
-  });
-
-  // 清除全部要按兩次，避免誤觸
-  const clearBtn = $('#clear-all');
-  clearBtn.addEventListener('click', async () => {
-    if (clearBtn.dataset.armed !== '1') {
-      clearBtn.dataset.armed = '1';
-      clearBtn.textContent = '再按一次確認清除';
-      setTimeout(() => { clearBtn.dataset.armed = ''; clearBtn.textContent = '清除全部'; }, 4000);
-      return;
-    }
-    clearBtn.dataset.armed = '';
-    clearBtn.textContent = '清除全部';
-    await FoodDB.clearShares();
-    flash('已清除全部紀錄。');
-    render();
-  });
-
-  $('#manual-save').addEventListener('click', saveManual);
-  $('#takeout-files').addEventListener('change', inspectTakeout);
+  // v0.1 留下的舊紀錄沒有狀態，當成新的
+  for (const s of await FoodDB.listShares()) {
+    if (!s.status) { s.status = 'new'; s.updatedAt = s.receivedAt; await FoodDB.putShare(s); }
+    // 上次分析到一半就關掉 App 的，重新排隊
+    else if (s.status === 'analyzing') { s.status = 'new'; await FoodDB.putShare(s); }
+  }
 
   const params = new URLSearchParams(location.search);
-  const shared = params.get('shared');
-  if (shared) {
-    flash('收到分享了 ✓ 下面標橘色的是這一筆。');
+  if (params.get('shared')) {
+    flash('收到分享了 ✓');
     history.replaceState(null, '', location.pathname);
   }
-  render(shared || undefined);
+  go('inbox');
+  processQueue();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) processQueue(); });
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch((err) => console.error('SW 註冊失敗', err));

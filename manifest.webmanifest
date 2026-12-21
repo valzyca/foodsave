@@ -1,7 +1,7 @@
 {
-  "name": "美食一鍵存（v0.1 分享實測）",
+  "name": "美食一鍵存",
   "short_name": "美食一鍵存",
-  "description": "從短影音 App 分享美食影片進來，看看各平台傳了什麼。",
+  "description": "從短影音 App 分享美食影片進來，AI 找出店家並分類。",
   "id": "./",
   "start_url": "./",
   "scope": "./",

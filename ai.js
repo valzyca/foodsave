@@ -1,0 +1,206 @@
+// 交給 Gemini 讀截圖、螢幕錄影、YouTube 連結，找出影片裡的店家和分類標籤。
+(function (root) {
+  const API = 'https://generativelanguage.googleapis.com';
+  const INLINE_LIMIT = 15 * 1024 * 1024; // 超過就先上傳到 Gemini 暫存（48 小時後 Google 自動刪除）
+
+  const CATEGORIES = ['美食', '甜點', '咖啡', '飲料', '酒吧', '住宿', '景點', '購物', '玩具店', '露營', '步道', '汽車', '其他'];
+  const PRICES = ['平價', '中等', '偏貴', '好吃也好貴', '不確定'];
+
+  const SCHEMA = {
+    type: 'OBJECT',
+    properties: {
+      summary: { type: 'STRING', description: '這支影片／貼文在介紹什麼，一句話，繁體中文' },
+      creator: { type: 'STRING', description: '創作者帳號名稱，看不出來就留空' },
+      needMore: { type: 'STRING', description: '資訊不夠找出店家時，說明還需要什麼（例如展開貼文說明再截圖）；夠的話留空' },
+      places: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            name: { type: 'STRING', description: '店名，不含分店' },
+            branch: { type: 'STRING', description: '分店名，沒有就留空' },
+            address: { type: 'STRING', description: '完整地址；只有地標就寫地標' },
+            country: { type: 'STRING', description: '國家，例如 台灣、日本' },
+            city: { type: 'STRING', description: '縣市，例如 新北市、東京都' },
+            district: { type: 'STRING', description: '行政區，例如 蘆洲區、澀谷區' },
+            category: { type: 'STRING', enum: CATEGORIES },
+            items: { type: 'ARRAY', items: { type: 'STRING' }, description: '介紹到的品項，例如 油飯、牛肉麵' },
+            scenes: { type: 'ARRAY', items: { type: 'STRING' }, description: '適合情境，例如 親子、聚餐、約會、一個人、宵夜；看不出來就空陣列' },
+            price: { type: 'STRING', enum: PRICES },
+            phone: { type: 'STRING' },
+            eventTime: { type: 'STRING', description: '如果是餐車、市集、快閃等限時出現的地點，寫出現的日期和時段；固定店家留空' },
+            evidence: { type: 'STRING', description: '在哪裡看到這家店的資訊，例如 貼文說明、影片字幕 0:35、招牌' },
+            confidence: { type: 'NUMBER', description: '0 到 1，確定這是一家真實店家且資訊正確的程度' },
+          },
+          required: ['name', 'category', 'confidence'],
+        },
+      },
+    },
+    required: ['summary', 'places'],
+  };
+
+  const PROMPT = `你是幫使用者整理美食短影音的助理。請讀附上的截圖、螢幕錄影或影片，加上分享文字，
+找出裡面介紹的「每一家」店或地點（一支影片可能介紹好幾家，全部列出）。
+規則：
+- 店名、地址優先取自貼文說明、字幕、招牌；不要自己編造地址，不確定就留空並降低 confidence。
+- 地區用繁體中文（台灣用「新北市」「蘆洲區」這種寫法）。
+- items 寫影片裡實際介紹的品項。
+- 如果是餐車、市集、快閃店，eventTime 寫出攤日期時段，address 寫出攤地點。
+- 截圖若只看到影片畫面、看不到店名，places 回空陣列，needMore 說明要補什麼。
+- 全部用繁體中文回答。`;
+
+  function toBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(',')[1]);
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(blob);
+    });
+  }
+
+  // 截圖縮到長邊 1600px 再送，省流量也省額度，字還看得清楚
+  async function shrinkImage(blob, maxSide = 1600) {
+    try {
+      const bmp = await createImageBitmap(blob);
+      const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+      if (scale === 1 && blob.size < 1.5 * 1024 * 1024) return blob;
+      const c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * scale);
+      c.height = Math.round(bmp.height * scale);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      return await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.85));
+    } catch (_) {
+      return blob;
+    }
+  }
+
+  function youtubeWatchUrl(u) {
+    try {
+      const url = new URL(u);
+      const host = url.hostname.replace(/^www\.|^m\./, '');
+      let id = '';
+      if (host === 'youtu.be') id = url.pathname.slice(1);
+      else if (host.endsWith('youtube.com')) {
+        if (url.pathname.startsWith('/shorts/')) id = url.pathname.split('/')[2];
+        else id = url.searchParams.get('v') || '';
+      }
+      return id ? 'https://www.youtube.com/watch?v=' + id : '';
+    } catch (_) { return ''; }
+  }
+
+  async function apiError(res) {
+    let msg = res.status + '';
+    try {
+      const j = await res.json();
+      msg = (j.error && j.error.message) || msg;
+    } catch (_) { /* ignore */ }
+    if (res.status === 400 && /API key/i.test(msg)) return new Error('Gemini 金鑰不對，請到設定頁重新貼上。');
+    if (res.status === 403) return new Error('Gemini 金鑰沒有權限：' + msg);
+    if (res.status === 404) return new Error('找不到這個模型，請到設定頁換一個模型名稱。（' + msg + '）');
+    if (res.status === 429) return new Error('今天的免費額度用完了，或太頻繁，請晚點再試。（' + msg + '）');
+    return new Error('Gemini 回應錯誤 ' + res.status + '：' + msg);
+  }
+
+  async function uploadFile(key, blob, onStatus) {
+    onStatus && onStatus('上傳錄影中…');
+    const start = await fetch(API + '/upload/v1beta/files', {
+      method: 'POST',
+      headers: {
+        'x-goog-api-key': key,
+        'X-Goog-Upload-Protocol': 'resumable',
+        'X-Goog-Upload-Command': 'start',
+        'X-Goog-Upload-Header-Content-Length': String(blob.size),
+        'X-Goog-Upload-Header-Content-Type': blob.type || 'video/mp4',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ file: { display_name: 'foodsave-' + Date.now() } }),
+    });
+    if (!start.ok) throw await apiError(start);
+    const uploadUrl = start.headers.get('x-goog-upload-url');
+    if (!uploadUrl) throw new Error('上傳錄影失敗：拿不到上傳網址');
+    const up = await fetch(uploadUrl, {
+      method: 'POST',
+      headers: { 'X-Goog-Upload-Offset': '0', 'X-Goog-Upload-Command': 'upload, finalize' },
+      body: blob,
+    });
+    if (!up.ok) throw await apiError(up);
+    let file = (await up.json()).file;
+    // 等 Google 處理完影片
+    for (let i = 0; i < 60 && file.state === 'PROCESSING'; i++) {
+      onStatus && onStatus('Google 處理錄影中…');
+      await new Promise((r) => setTimeout(r, 3000));
+      const g = await fetch(API + '/v1beta/' + file.name, { headers: { 'x-goog-api-key': key } });
+      if (!g.ok) throw await apiError(g);
+      file = await g.json();
+    }
+    if (file.state !== 'ACTIVE') throw new Error('錄影處理失敗（' + file.state + '）');
+    return { file_data: { file_uri: file.uri, mime_type: file.mimeType || blob.type } };
+  }
+
+  // share: 收件匣的一筆；回傳 { summary, creator, needMore, places[] }
+  async function analyze(share, { key, model, onStatus }) {
+    if (!key) throw new Error('還沒輸入 Gemini 金鑰，請到「設定」貼上。');
+    const f = share.fields || {};
+    const parts = [];
+    const ctx = [];
+    if (f.title) ctx.push('分享標題：' + f.title);
+    if (f.text) ctx.push('分享文字：' + f.text);
+    if (f.url) ctx.push('分享連結：' + f.url);
+    parts.push({ text: PROMPT + '\n\n' + (ctx.join('\n') || '（沒有分享文字）') });
+
+    for (const file of share.files || []) {
+      if (!file.blob) continue;
+      const type = file.type || file.blob.type || '';
+      if (type.startsWith('image/')) {
+        onStatus && onStatus('準備截圖…');
+        const small = await shrinkImage(file.blob);
+        parts.push({ inline_data: { mime_type: small.type || 'image/jpeg', data: await toBase64(small) } });
+      } else if (type.startsWith('video/')) {
+        if (file.blob.size <= INLINE_LIMIT) {
+          onStatus && onStatus('準備錄影…');
+          parts.push({ inline_data: { mime_type: type, data: await toBase64(file.blob) } });
+        } else {
+          parts.push(await uploadFile(key, file.blob, onStatus));
+        }
+      }
+    }
+
+    const urls = root.FoodUtil.allUrls(share);
+    for (const u of urls) {
+      const yt = youtubeWatchUrl(u);
+      if (yt) { parts.push({ file_data: { file_uri: yt } }); break; }
+    }
+
+    onStatus && onStatus('AI 分析中…');
+    const res = await fetch(API + '/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
+      method: 'POST',
+      headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts }],
+        generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA, temperature: 0.2 },
+      }),
+    });
+    if (!res.ok) throw await apiError(res);
+    const data = await res.json();
+    const cand = data.candidates && data.candidates[0];
+    const text = cand && cand.content && cand.content.parts ? cand.content.parts.map((p) => p.text || '').join('') : '';
+    if (!text) {
+      const why = (data.promptFeedback && data.promptFeedback.blockReason) || (cand && cand.finishReason) || '沒有內容';
+      throw new Error('AI 沒有回答（' + why + '）');
+    }
+    let out;
+    try { out = JSON.parse(text); } catch (_) { throw new Error('AI 回答格式不對，請按「重新分析」。'); }
+    out.places = Array.isArray(out.places) ? out.places : [];
+    out.usage = data.usageMetadata || null;
+    out.model = model;
+    return out;
+  }
+
+  async function testKey(key) {
+    const res = await fetch(API + '/v1beta/models?pageSize=1', { headers: { 'x-goog-api-key': key } });
+    if (!res.ok) throw await apiError(res);
+    return true;
+  }
+
+  root.FoodAI = { analyze, testKey, youtubeWatchUrl, CATEGORIES, PRICES };
+})(window);
