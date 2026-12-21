@@ -1,5 +1,5 @@
 // 美食一鍵存 v0.1：分享實測頁
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.1.1';
 
 const $ = (sel) => document.querySelector(sel);
 const FIELD_LABELS = { title: '標題', text: '文字', url: '連結' };
@@ -106,6 +106,31 @@ async function copyText(text) {
   flash('已複製，可以貼到專案對話裡。');
 }
 
+// 用 Android 分享選單把報告（和截圖）傳到 Claude App
+async function shareToClaude(text, recs) {
+  if (!navigator.share) {
+    await copyText(text);
+    return;
+  }
+  const files = [];
+  recs.forEach((rec) => (rec.files || []).forEach((f) => {
+    if (f.blob) files.push(new File([f.blob], f.name || 'screenshot.png', { type: f.type || f.blob.type }));
+  }));
+  const data = { title: '美食一鍵存 分享實測報告', text };
+  if (files.length && navigator.canShare && navigator.canShare({ files })) data.files = files;
+  try {
+    await navigator.share(data);
+  } catch (err) {
+    if (err && err.name === 'AbortError') return; // 使用者自己取消
+    // 帶檔案分享失敗時，改成只分享文字
+    if (data.files) {
+      try { await navigator.share({ title: data.title, text }); return; } catch (e2) { if (e2 && e2.name === 'AbortError') return; }
+    }
+    await copyText(text);
+    flash('這台手機無法直接分享，已改成複製，請貼到 Claude。');
+  }
+}
+
 function flash(msg) {
   const el = $('#flash');
   el.textContent = msg;
@@ -187,6 +212,7 @@ async function render(highlightId) {
       filesBox.append(fig);
     }
 
+    node.querySelector('.share-one').addEventListener('click', () => shareToClaude(reportFor(rec, list.length - i), [rec]));
     node.querySelector('.copy-one').addEventListener('click', () => copyText(reportFor(rec, list.length - i)));
     node.querySelector('.del').addEventListener('click', async () => {
       await FoodDB.deleteShare(rec.id);
@@ -307,6 +333,12 @@ function init() {
     await deferredPrompt.userChoice;
     deferredPrompt = null;
     $('#install-btn').hidden = true;
+  });
+
+  $('#share-all').addEventListener('click', async () => {
+    const list = await FoodDB.listShares();
+    if (!list.length) { flash('還沒有紀錄可以分享。'); return; }
+    shareToClaude(fullReport(list), list);
   });
 
   $('#copy-all').addEventListener('click', async () => {

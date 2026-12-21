@@ -13,7 +13,7 @@
 <body>
   <header class="top">
     <h1>美食一鍵存 <small>分享實測</small></h1>
-    <span class="ver" id="ver">v0.1.0</span>
+    <span class="ver" id="ver">v0.1.1</span>
   </header>
 
   <main>
@@ -28,7 +28,7 @@
         </li>
         <li>到 IG、TikTok、YouTube Shorts、小紅書等 App，在美食影片按「分享」，選「美食一鍵存」。第一次可能要在分享選單按「更多」才找得到。</li>
         <li>也試著分享一張截圖（從相簿分享，或在 App 裡分享截圖）。</li>
-        <li>每個平台測完後，按「複製全部報告」貼回專案給我。報告只有文字和連結，不含截圖。</li>
+        <li>測完後按「分享全部給 Claude」，在分享選單選 Claude，再選「短影音美食一鍵存地圖」專案送出。會一起帶上截圖；不想附截圖就改按「複製全部報告」貼上。</li>
       </ol>
       <p class="hint">截圖之後會交給 AI 讀，請避開聊天畫面、地址、電話等私人內容。</p>
     </section>
@@ -43,7 +43,8 @@
         <h2>分享紀錄 <span id="count" class="muted"></span></h2>
       </div>
       <div class="actions">
-        <button id="copy-all" class="primary">複製全部報告</button>
+        <button id="share-all" class="primary">分享全部給 Claude</button>
+        <button id="copy-all">複製全部報告</button>
         <button id="clear-all" class="danger">清除全部</button>
       </div>
       <div id="list"></div>
@@ -65,6 +66,7 @@
 
     <section class="card">
       <h2>變更紀錄</h2>
+      <p><b>v0.1.1（2026-12-21）</b>：新增「分享全部給 Claude」和每筆的「分享這筆」，用 Android 分享選單把報告（含截圖）傳到 Claude App。</p>
       <p><b>v0.1.0（2026-12-19）</b>：第一版。可安裝到 Android 主畫面並出現在分享選單；記錄各平台分享時帶進來的標題、文字、連結、圖片；手動貼上；複製報告；讀 Takeout 匯出檔欄位（唯讀）；離線可開。</p>
     </section>
   </main>
@@ -79,6 +81,7 @@
       <dl class="fields"></dl>
       <div class="files"></div>
       <div class="actions small">
+        <button class="share-one">分享這筆</button>
         <button class="copy-one">複製這筆</button>
         <button class="del danger">刪除</button>
       </div>
