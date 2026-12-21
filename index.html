@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#e8553d">
+  <title>美食一鍵存｜分享實測</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>美食一鍵存 <small>分享實測</small></h1>
+    <span class="ver" id="ver">v0.1.0</span>
+  </header>
+
+  <main>
+    <div id="flash" class="flash" hidden></div>
+
+    <section class="card" id="howto">
+      <h2>怎麼測</h2>
+      <ol>
+        <li id="install-step">用 Android Chrome 開這頁，按下方「安裝到主畫面」（或 Chrome 右上角 ⋮ →「安裝應用程式」）。<br>
+          <button id="install-btn" class="primary" hidden>安裝到主畫面</button>
+          <span id="installed-note" class="ok" hidden>已經用安裝版開啟 ✓</span>
+        </li>
+        <li>到 IG、TikTok、YouTube Shorts、小紅書等 App，在美食影片按「分享」，選「美食一鍵存」。第一次可能要在分享選單按「更多」才找得到。</li>
+        <li>也試著分享一張截圖（從相簿分享，或在 App 裡分享截圖）。</li>
+        <li>每個平台測完後，按「複製全部報告」貼回專案給我。報告只有文字和連結，不含截圖。</li>
+      </ol>
+      <p class="hint">截圖之後會交給 AI 讀，請避開聊天畫面、地址、電話等私人內容。</p>
+    </section>
+
+    <section class="card" id="summary-card">
+      <h2>各平台帶進來什麼</h2>
+      <div id="summary"><p class="muted">還沒有分享紀錄。</p></div>
+    </section>
+
+    <section class="card">
+      <div class="row-between">
+        <h2>分享紀錄 <span id="count" class="muted"></span></h2>
+      </div>
+      <div class="actions">
+        <button id="copy-all" class="primary">複製全部報告</button>
+        <button id="clear-all" class="danger">清除全部</button>
+      </div>
+      <div id="list"></div>
+    </section>
+
+    <section class="card">
+      <h2>手動貼上（iPhone 或分享選單找不到時）</h2>
+      <textarea id="manual-text" rows="3" placeholder="貼上影片連結或分享文字"></textarea>
+      <label class="file-pick">附截圖（可不選）<input type="file" id="manual-files" accept="image/*" multiple></label>
+      <button id="manual-save">存成一筆紀錄</button>
+    </section>
+
+    <section class="card" id="takeout">
+      <h2>看 Google Takeout 匯出檔的欄位</h2>
+      <p>選你從 Takeout 匯出的 zip（或裡面的 csv）。只在手機上讀，不會上傳、不會改檔案。</p>
+      <label class="file-pick">選擇檔案<input type="file" id="takeout-files" accept=".zip,.csv,application/zip,text/csv" multiple></label>
+      <div id="takeout-result"></div>
+    </section>
+
+    <section class="card">
+      <h2>變更紀錄</h2>
+      <p><b>v0.1.0（2026-12-19）</b>：第一版。可安裝到 Android 主畫面並出現在分享選單；記錄各平台分享時帶進來的標題、文字、連結、圖片；手動貼上；複製報告；讀 Takeout 匯出檔欄位（唯讀）；離線可開。</p>
+    </section>
+  </main>
+
+  <template id="share-tpl">
+    <article class="share">
+      <div class="share-head">
+        <span class="badge platform"></span>
+        <span class="via muted"></span>
+        <time class="muted"></time>
+      </div>
+      <dl class="fields"></dl>
+      <div class="files"></div>
+      <div class="actions small">
+        <button class="copy-one">複製這筆</button>
+        <button class="del danger">刪除</button>
+      </div>
+    </article>
+  </template>
+
+  <script src="db.js"></script>
+  <script src="takeout.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
