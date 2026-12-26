@@ -1,8 +1,9 @@
 // 美食一鍵存 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.2.1';
+const APP_VERSION = '0.2.2';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 
 const CHANGELOG = [
+  ['0.2.2', '2026-12-26', '確認卡每家店都加上「📍 Google 地圖」按鈕，存入前就能用店名＋地址開 Google 地圖核對；地點頁的按鈕改成同樣樣式。'],
   ['0.2.1', '2026-12-26', '新增「時段」標籤：早餐、午餐、晚餐、宵夜、點心，AI 會先建議，確認卡和編輯標籤時點一下就能切換。AI 會盡量推測情境和價位。'],
   ['0.2.0', '2026-12-21', '分享進來自動交給 Gemini 分析截圖、螢幕錄影和 YouTube 影片，列出影片裡的每一家店和建議標籤；確認卡可以勾店、改標籤，確認後自動歸類，每家店都連回原影片。新增地點、標籤、設定三個分頁；分享連結後 3 分鐘內再分享截圖或錄影會合成同一筆；連結自動去掉追蹤參數；備份匯出匯入。'],
   ['0.1.1', '2026-12-21', '新增「分享全部給 Claude」和每筆的「分享這筆」。'],
@@ -430,7 +431,9 @@ function reviewBlock(share) {
       return i;
     };
     cand.append(h('label', { class: 'cand-head' }, cb, h('span', { text: '存這家' }),
-      d.confidence != null && d.confidence < 0.7 ? h('span', { class: 'low', text: '不太確定' }) : null));
+      d.confidence != null && d.confidence < 0.7 ? h('span', { class: 'low', text: '不太確定' }) : null,
+      h('a', { class: 'button-like map-btn', href: mapsUrl(d), target: '_blank', rel: 'noopener', text: '📍 Google 地圖',
+        onclick: (e) => { e.currentTarget.href = mapsUrl(d); } })));
     cand.append(h('div', { class: 'grid2' }, field('name', '店名'), field('branch', '分店')));
     cand.append(field('address', '地址'));
     if (d.eventTime) cand.append(h('div', { class: 'event' }, h('b', { text: '限時出現：' }), field('eventTime', '日期時段')));
@@ -520,7 +523,7 @@ function placeCard(p) {
   card.append(srcs);
   const editBox = h('div', { class: 'edit-box', hidden: true });
   const actions = h('div', { class: 'actions small' },
-    h('a', { class: 'button-like primary', href: mapsUrl(p), target: '_blank', rel: 'noopener', text: '開 Google 地圖' }),
+    h('a', { class: 'button-like primary map-btn', href: mapsUrl(p), target: '_blank', rel: 'noopener', text: '📍 Google 地圖' }),
     h('button', { text: '編輯標籤', onclick: () => {
       editBox.hidden = !editBox.hidden;
       if (!editBox.hidden && !editBox.firstChild) {
