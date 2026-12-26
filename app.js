@@ -1,8 +1,9 @@
 // 美食一鍵存 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.2.1';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 
 const CHANGELOG = [
+  ['0.2.1', '2026-12-26', '新增「時段」標籤：早餐、午餐、晚餐、宵夜、點心，AI 會先建議，確認卡和編輯標籤時點一下就能切換。AI 會盡量推測情境和價位。'],
   ['0.2.0', '2026-12-21', '分享進來自動交給 Gemini 分析截圖、螢幕錄影和 YouTube 影片，列出影片裡的每一家店和建議標籤；確認卡可以勾店、改標籤，確認後自動歸類，每家店都連回原影片。新增地點、標籤、設定三個分頁；分享連結後 3 分鐘內再分享截圖或錄影會合成同一筆；連結自動去掉追蹤參數；備份匯出匯入。'],
   ['0.1.1', '2026-12-21', '新增「分享全部給 Claude」和每筆的「分享這筆」。'],
   ['0.1.0', '2026-12-19', '第一版分享實測頁：記錄各平台分享時帶進來的內容、手動貼上、複製報告、讀 Takeout 欄位、離線可開。'],
@@ -108,10 +109,11 @@ function confirmButton(label, onConfirm, cls = 'danger') {
 
 // ---------- 標籤 ----------
 const TAG_GROUPS = [
-  ['region', '地區'], ['category', '類別'], ['item', '品項'], ['scene', '情境'], ['price', '價位'], ['status', '狀態'], ['source', '來源'],
+  ['region', '地區'], ['category', '類別'], ['meal', '時段'], ['item', '品項'], ['scene', '情境'], ['price', '價位'], ['status', '狀態'], ['source', '來源'],
 ];
 const TAG_LABEL = Object.fromEntries(TAG_GROUPS);
 const STATUSES = ['想去', '去過', '最愛'];
+const MEALS = ['早餐', '午餐', '晚餐', '宵夜', '點心'];
 
 function emptyTags() { return Object.fromEntries(TAG_GROUPS.map(([g]) => [g, []])); }
 function uniq(arr) { return [...new Set(arr.map((s) => String(s || '').trim()).filter(Boolean))]; }
@@ -121,6 +123,7 @@ function draftFromAI(p, share) {
   const tags = emptyTags();
   tags.region = uniq([p.country, p.city, p.district]);
   tags.category = uniq([p.category]);
+  tags.meal = MEALS.filter((m) => (p.meals || []).includes(m));
   tags.item = uniq(p.items || []);
   tags.scene = uniq(p.scenes || []);
   tags.price = p.price && p.price !== '不確定' ? [p.price] : [];
@@ -141,13 +144,26 @@ function tagEditor(tags, onChange, { groups = TAG_GROUPS.filter(([g]) => g !== '
     box.innerHTML = '';
     for (const [g, label] of groups) {
       const row = h('div', { class: 'tag-row' }, h('span', { class: 'tag-group', text: label }));
+      if (g === 'meal') {
+        // 時段固定五個，點一下切換
+        for (const m of MEALS) {
+          const on = (tags.meal || []).includes(m);
+          row.append(h('button', { class: 'chip tag-meal' + (on ? '' : ' off'), 'aria-pressed': on ? 'true' : 'false', text: m, onclick: () => {
+            const cur = tags.meal || [];
+            tags.meal = MEALS.filter((x) => (x === m ? !on : cur.includes(x)));
+            onChange(); draw();
+          } }));
+        }
+        box.append(row);
+        continue;
+      }
       for (const v of tags[g] || []) {
         row.append(h('span', { class: 'chip tag-' + g }, v,
           h('button', { class: 'x', 'aria-label': '刪除 ' + v, text: '×', onclick: () => { tags[g] = tags[g].filter((x) => x !== v); onChange(); draw(); } })));
       }
       box.append(row);
     }
-    const sel = h('select', {}, ...groups.map(([g, l]) => h('option', { value: g, text: l })));
+    const sel = h('select', {}, ...groups.filter(([g]) => g !== 'meal').map(([g, l]) => h('option', { value: g, text: l })));
     sel.value = 'scene';
     const input = h('input', { placeholder: '新增標籤', enterkeyhint: 'done' });
     const add = () => {

@@ -1,6 +1,6 @@
 // 美食一鍵存 Service Worker
 // 版本號改了，舊快取就會清掉。每次發版請和 app.js 的 APP_VERSION 一起改。
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const CACHE = 'foodsave-' + VERSION;
 const SHELL = [
   './',
