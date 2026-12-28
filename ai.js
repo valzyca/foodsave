@@ -200,11 +200,100 @@
     return out;
   }
 
+  // ---- 菜單 ----
+  const MENU_SCHEMA = {
+    type: 'OBJECT',
+    properties: {
+      found: { type: 'BOOLEAN' },
+      items: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            name: { type: 'STRING' },
+            price: { type: 'STRING', description: '價格，原樣照抄，例如 NT$45、小 35／大 50；看不到就留空' },
+            section: { type: 'STRING', description: '菜單上的分類，例如 飯類、湯品；沒有就留空' },
+          },
+          required: ['name'],
+        },
+      },
+      updated: { type: 'STRING', description: '菜單上或來源頁看得到的日期；看不到就留空' },
+      note: { type: 'STRING', description: '補充說明，例如 只看到部分品項、價格可能已調整' },
+    },
+    required: ['found', 'items'],
+  };
+
+  function placeLabel(p) {
+    const region = (p.tags && p.tags.region || []).slice(1).join('');
+    return [p.name, p.branch, region, p.address].filter(Boolean).join(' ');
+  }
+
+  function parseJsonText(text) {
+    const m = String(text || '').match(/\{[\s\S]*\}/);
+    if (!m) throw new Error('AI 回答格式不對');
+    return JSON.parse(m[0]);
+  }
+
+  async function callModel(key, model, body) {
+    const res = await fetch(API + '/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
+      method: 'POST',
+      headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw await apiError(res);
+    const data = await res.json();
+    const cand = data.candidates && data.candidates[0];
+    const text = cand && cand.content && cand.content.parts ? cand.content.parts.map((p) => p.text || '').join('') : '';
+    if (!text) throw new Error('AI 沒有回答（' + ((cand && cand.finishReason) || '沒有內容') + '）');
+    return { text, cand, data };
+  }
+
+  // 上網找店家公開的菜單（需要能用 Google 搜尋的模型，例如 gemini-2.5-flash）
+  async function findMenu(place, { key, model }) {
+    if (!key) throw new Error('還沒輸入 Gemini 金鑰，請到「設定」貼上。');
+    const prompt = `請用 Google 搜尋找這家店公開的菜單：${placeLabel(place)}
+優先找店家官網、店家自己的 Facebook／Instagram 貼文、外送或點餐平台（foodpanda、Uber Eats、iCHEF 等）。
+只列出你在搜尋結果裡實際看到的品項和價格，不要猜，也不要用同名但不同地區的店。
+找不到就回 found=false、items 空陣列，並在 note 說明。
+只回 JSON，不要其他文字，格式：
+{"found":true,"items":[{"name":"","price":"","section":""}],"updated":"","note":""}
+全部用繁體中文。`;
+    const { text, cand } = await callModel(key, model, {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      tools: [{ google_search: {} }],
+      generationConfig: { temperature: 0.1 },
+    });
+    const out = parseJsonText(text);
+    const gm = cand.groundingMetadata || {};
+    out.sources = (gm.groundingChunks || []).map((c) => c.web).filter(Boolean).map((w) => ({ url: w.uri, title: w.title || '' }));
+    out.queries = gm.webSearchQueries || [];
+    out.items = Array.isArray(out.items) ? out.items : [];
+    return out;
+  }
+
+  // 讀菜單截圖（例如 Google 地圖上的菜單照片）
+  async function readMenuImages(blobs, place, { key, model }) {
+    if (!key) throw new Error('還沒輸入 Gemini 金鑰，請到「設定」貼上。');
+    const parts = [{ text: `這是「${placeLabel(place)}」的菜單截圖（可能是 Google 地圖上的菜單照片或店家貼文）。
+請把看得到的品項、價格、分類照原樣抄成文字，不要猜看不清楚的字；不是菜單就回 found=false。全部用繁體中文。` }];
+    for (const b of blobs) {
+      const small = await shrinkImage(b, 2000);
+      parts.push({ inline_data: { mime_type: small.type || 'image/jpeg', data: await toBase64(small) } });
+    }
+    const { text } = await callModel(key, model, {
+      contents: [{ role: 'user', parts }],
+      generationConfig: { responseMimeType: 'application/json', responseSchema: MENU_SCHEMA, temperature: 0.1 },
+    });
+    const out = JSON.parse(text);
+    out.items = Array.isArray(out.items) ? out.items : [];
+    return out;
+  }
+
   async function testKey(key) {
     const res = await fetch(API + '/v1beta/models?pageSize=1', { headers: { 'x-goog-api-key': key } });
     if (!res.ok) throw await apiError(res);
     return true;
   }
 
-  root.FoodAI = { analyze, testKey, youtubeWatchUrl, CATEGORIES, PRICES, MEALS };
+  root.FoodAI = { analyze, testKey, findMenu, readMenuImages, youtubeWatchUrl, CATEGORIES, PRICES, MEALS };
 })(window);

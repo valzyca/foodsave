@@ -1,8 +1,10 @@
 // 美食一鍵存 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.2.3';
+const APP_VERSION = '0.2.4';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
+const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.2.4', '2026-12-28', '菜單：每家店多了「🔍 搜菜單」（用 Google 搜尋店名＋地區＋菜單）、「🤖 AI 找菜單」（Gemini 上網找官網或點餐平台的菜單，附來源連結和查詢日期）、「📷 讀菜單截圖」（在 Google 地圖看到菜單照片時截圖，AI 抄成文字）。設定頁可另外選找菜單用的模型。'],
   ['0.2.3', '2026-12-28', '收件匣每一筆都有「影片網址」欄：從分享選單進來會自動帶入；只有截圖的那筆可以按「貼上」一鍵貼剪貼簿的網址，存店時會連到這個網址。'],
   ['0.2.2', '2026-12-26', '確認卡每家店都加上「📍 Google 地圖」按鈕，存入前就能用店名＋地址開 Google 地圖核對；地點頁的按鈕改成同樣樣式。'],
   ['0.2.1', '2026-12-26', '新增「時段」標籤：早餐、午餐、晚餐、宵夜、點心，AI 會先建議，確認卡和編輯標籤時點一下就能切換。AI 會盡量推測情境和價位。'],
@@ -195,6 +197,7 @@ async function settings() {
     key: await FoodDB.getSetting('geminiKey', ''),
     model: await FoodDB.getSetting('geminiModel', DEFAULT_MODEL),
     auto: await FoodDB.getSetting('autoAnalyze', true),
+    menuModel: await FoodDB.getSetting('menuModel', DEFAULT_MENU_MODEL),
   };
 }
 
@@ -554,6 +557,7 @@ function placeCard(p) {
       : h('span', { class: 'src muted', text: `🖼 ${s.platform}（只有截圖）` }));
   }
   card.append(srcs);
+  card.append(menuBlock(p));
   const editBox = h('div', { class: 'edit-box', hidden: true });
   const actions = h('div', { class: 'actions small' },
     h('a', { class: 'button-like primary map-btn', href: mapsUrl(p), target: '_blank', rel: 'noopener', text: '📍 Google 地圖' }),
@@ -567,6 +571,72 @@ function placeCard(p) {
     confirmButton('刪除', async () => { await FoodDB.deletePlace(p.id); renderPlaces(); }));
   card.append(actions, editBox);
   return card;
+}
+
+// ---------- 菜單 ----------
+function menuSearchUrl(p) {
+  const region = (p.tags.region || []).slice(1).join(' ');
+  return 'https://www.google.com/search?q=' + encodeURIComponent([p.name, p.branch, region, '菜單'].filter(Boolean).join(' '));
+}
+
+function menuBlock(p) {
+  const box = h('div', { class: 'menu-box' });
+  const status = h('p', { class: 'progress', hidden: true });
+  const run = async (label, fn) => {
+    const s = await settings();
+    if (!s.key) { flash('請先到「設定」輸入 Gemini 金鑰。'); return; }
+    status.hidden = false; status.textContent = label;
+    try {
+      const out = await fn(s);
+      p.menus = p.menus || [];
+      p.menus.unshift(Object.assign({ id: FoodDB.newId(), fetchedAt: new Date().toISOString() }, out));
+      p.updatedAt = new Date().toISOString();
+      await FoodDB.putPlace(p);
+      flash(out.found && out.items.length ? `找到 ${out.items.length} 個品項。` : '沒找到菜單，詳情看下面說明。');
+      renderPlaces();
+    } catch (err) {
+      status.textContent = '✗ ' + ((err && err.message) || err);
+      status.className = 'error';
+    }
+  };
+  const pick = () => {
+    const input = h('input', { type: 'file', accept: 'image/*', multiple: true });
+    input.addEventListener('change', () => {
+      const files = [...input.files];
+      if (files.length) run('AI 讀菜單截圖中…', async (s) => Object.assign(
+        await FoodAI.readMenuImages(files, p, { key: s.key, model: s.model }), { kind: 'screenshot', sources: [] }));
+    });
+    input.click();
+  };
+  box.append(h('div', { class: 'actions small' },
+    h('a', { class: 'button-like', href: menuSearchUrl(p), target: '_blank', rel: 'noopener', text: '🔍 搜菜單' }),
+    h('button', { text: '🤖 AI 找菜單', onclick: () => run('AI 上網找菜單中…（約 10 到 30 秒）', async (s) => Object.assign(
+      await FoodAI.findMenu(p, { key: s.key, model: s.menuModel }), { kind: 'web' })) }),
+    h('button', { text: '📷 讀菜單截圖', onclick: pick })));
+  box.append(status);
+
+  for (const m of p.menus || []) {
+    const kind = m.kind === 'screenshot' ? '截圖' : 'AI 上網找';
+    const det = h('details', { class: 'menu' },
+      h('summary', {}, `菜單（${kind}，${fmtTime(m.fetchedAt)} 查詢${m.updated ? '，資料日期 ' + m.updated : ''}）`, h('span', { class: 'n', text: ` ${m.items.length} 項` })));
+    if (m.items.length) {
+      let section = null;
+      const ul = h('ul', { class: 'menu-items' });
+      for (const it of m.items) {
+        if (it.section && it.section !== section) { section = it.section; ul.append(h('li', { class: 'menu-sec', text: section })); }
+        ul.append(h('li', {}, h('span', { text: it.name }), h('span', { class: 'price', text: it.price || '' })));
+      }
+      det.append(ul);
+    }
+    if (m.note) det.append(h('p', { class: 'muted', text: m.note }));
+    det.append(h('p', { class: 'muted', text: '菜單可能不是最新的，價格以店家現場為準。' }));
+    if ((m.sources || []).length) {
+      det.append(h('div', { class: 'sources' }, ...m.sources.map((s) => h('a', { href: s.url, target: '_blank', rel: 'noopener', class: 'src', text: '來源：' + (s.title || '網頁') }))));
+    }
+    det.append(confirmButton('刪除這份菜單', async () => { p.menus = p.menus.filter((x) => x.id !== m.id); await FoodDB.putPlace(p); renderPlaces(); }));
+    box.append(det);
+  }
+  return box;
 }
 
 function statusPicker(p) {
@@ -607,6 +677,7 @@ async function renderSettings() {
   $('#gemini-key').value = s.key;
   $('#gemini-model').value = s.model;
   $('#auto-analyze').checked = s.auto;
+  $('#menu-model').value = s.menuModel;
   $('#key-status').textContent = s.key ? '已有金鑰。' : '還沒輸入金鑰。';
 }
 
@@ -616,6 +687,7 @@ async function saveKey() {
   await FoodDB.setSetting('geminiKey', key);
   await FoodDB.setSetting('geminiModel', model);
   await FoodDB.setSetting('autoAnalyze', $('#auto-analyze').checked);
+  await FoodDB.setSetting('menuModel', $('#menu-model').value.trim() || DEFAULT_MENU_MODEL);
   const st = $('#key-status');
   if (!key) { st.textContent = '已清除金鑰。'; return; }
   st.textContent = '測試中…';

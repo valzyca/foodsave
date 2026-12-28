@@ -154,4 +154,11 @@ pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; background:
 .sources { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: 13px; }
 .status-pick { font-size: 13px; padding: 4px 6px; }
 .count { margin: 0 4px 8px; }
+.menu-box { margin-top: 6px; }
+.menu { margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
+.menu summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+.menu-items { list-style: none; padding: 0; margin: 6px 0; font-size: 14px; }
+.menu-items li { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px dashed var(--line); padding: 3px 0; }
+.menu-items .menu-sec { font-weight: 700; color: var(--muted); border: 0; padding-top: 8px; }
+.menu-items .price { color: #b2402c; white-space: nowrap; }
 .edit-box { margin-top: 8px; }

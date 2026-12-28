@@ -69,6 +69,10 @@
           </datalist>
         </label>
         <p class="muted">預設用 gemini-3.1-flash-lite（有免費額度）。如果出現「找不到這個模型」或額度用完，可以換清單裡的其他模型。</p>
+        <label class="field">找菜單用的模型
+          <input id="menu-model" list="model-list" autocomplete="off">
+        </label>
+        <p class="muted">「AI 找菜單」要上網搜尋，預設用 gemini-2.5-flash（免費方案每天約 500 次）。如果出現錯誤可以改成 gemini-2.5-flash-lite。</p>
         <label class="check"><input type="checkbox" id="auto-analyze"> 分享進來就自動分析</label>
         <div class="actions"><button id="save-key" class="primary">儲存並測試</button></div>
         <p id="key-status" class="muted"></p>
