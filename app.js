@@ -1,9 +1,10 @@
-// 美食一鍵存 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.2.4';
+// 吃喝玩樂地圖 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
+const APP_VERSION = '0.2.5';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.2.5', '2026-12-28', 'App 改名「吃喝玩樂地圖」。AI 除了吃喝，也會找出景點、親子、玩樂體驗、展覽、溫泉等地點，類別多了親子、玩樂體驗、展覽、溫泉；非餐飲地點的「品項」改記玩法或亮點，也不會出現菜單按鈕。網址和已存的資料都不變。'],
   ['0.2.4', '2026-12-28', '菜單：每家店多了「🔍 搜菜單」（用 Google 搜尋店名＋地區＋菜單）、「🤖 AI 找菜單」（Gemini 上網找官網或點餐平台的菜單，附來源連結和查詢日期）、「📷 讀菜單截圖」（在 Google 地圖看到菜單照片時截圖，AI 抄成文字）。設定頁可另外選找菜單用的模型。'],
   ['0.2.3', '2026-12-28', '收件匣每一筆都有「影片網址」欄：從分享選單進來會自動帶入；只有截圖的那筆可以按「貼上」一鍵貼剪貼簿的網址，存店時會連到這個網址。'],
   ['0.2.2', '2026-12-26', '確認卡每家店都加上「📍 Google 地圖」按鈕，存入前就能用店名＋地址開 Google 地圖核對；地點頁的按鈕改成同樣樣式。'],
@@ -113,7 +114,7 @@ function confirmButton(label, onConfirm, cls = 'danger') {
 
 // ---------- 標籤 ----------
 const TAG_GROUPS = [
-  ['region', '地區'], ['category', '類別'], ['meal', '時段'], ['item', '品項'], ['scene', '情境'], ['price', '價位'], ['status', '狀態'], ['source', '來源'],
+  ['region', '地區'], ['category', '類別'], ['meal', '時段'], ['item', '品項／亮點'], ['scene', '情境'], ['price', '價位'], ['status', '狀態'], ['source', '來源'],
 ];
 const TAG_LABEL = Object.fromEntries(TAG_GROUPS);
 const STATUSES = ['想去', '去過', '最愛'];
@@ -329,7 +330,7 @@ async function renderInbox() {
   if (!open.length) {
     box.append(h('div', { class: 'card empty' },
       h('p', { text: '沒有待處理的分享。' }),
-      h('p', { class: 'muted', text: '在 IG、TikTok、YouTube 等 App 看到美食影片時按「分享」→「美食一鍵存」。IG 和 Threads 只會傳網址，請接著再分享一張展開貼文說明的截圖，或一段螢幕錄影。' })));
+      h('p', { class: 'muted', text: '在 IG、TikTok、YouTube 等 App 看到好吃好玩的影片時按「分享」→「吃喝玩樂地圖」。IG 和 Threads 只會傳網址，請接著再分享一張展開貼文說明的截圖，或一段螢幕錄影。' })));
   }
   for (const s of open) box.append(shareCard(s));
   if (closed.length) {
@@ -374,7 +375,7 @@ function shareCard(share, compact) {
   if (share.status === 'analyzing') {
     card.append(h('p', { class: 'progress', text: progress.get(share.id) || 'AI 分析中…' }));
   } else if (share.status === 'need-media') {
-    card.append(h('p', { class: 'hint', text: `${platform ? platform.name : '這個平台'} 只傳來網址，AI 看不到影片內容。請在 3 分鐘內回到影片，展開貼文說明後截一張圖（或錄一段螢幕），再分享給「美食一鍵存」，會自動合到這一筆。` }));
+    card.append(h('p', { class: 'hint', text: `${platform ? platform.name : '這個平台'} 只傳來網址，AI 看不到影片內容。請在 3 分鐘內回到影片，展開貼文說明後截一張圖（或錄一段螢幕），再分享給「吃喝玩樂地圖」，會自動合到這一筆。` }));
     actions.append(h('button', { text: '從相簿補截圖或錄影', onclick: () => pickMediaFor(share) }));
     actions.append(h('button', { text: '只用網址分析', onclick: () => analyzeShare(share.id, { force: true }) }));
   } else if (share.status === 'new') {
@@ -557,7 +558,7 @@ function placeCard(p) {
       : h('span', { class: 'src muted', text: `🖼 ${s.platform}（只有截圖）` }));
   }
   card.append(srcs);
-  card.append(menuBlock(p));
+  if (isFoodPlace(p)) card.append(menuBlock(p));
   const editBox = h('div', { class: 'edit-box', hidden: true });
   const actions = h('div', { class: 'actions small' },
     h('a', { class: 'button-like primary map-btn', href: mapsUrl(p), target: '_blank', rel: 'noopener', text: '📍 Google 地圖' }),
@@ -574,6 +575,12 @@ function placeCard(p) {
 }
 
 // ---------- 菜單 ----------
+const FOOD_CATEGORIES = ['美食', '甜點', '咖啡', '飲料', '酒吧'];
+function isFoodPlace(p) {
+  const c = p.tags.category || [];
+  return !c.length || c.some((x) => FOOD_CATEGORIES.includes(x)) || (p.tags.meal || []).length > 0;
+}
+
 function menuSearchUrl(p) {
   const region = (p.tags.region || []).slice(1).join(' ');
   return 'https://www.google.com/search?q=' + encodeURIComponent([p.name, p.branch, region, '菜單'].filter(Boolean).join(' '));
@@ -716,7 +723,7 @@ async function exportBackup() {
 async function importBackup(file) {
   try {
     const data = JSON.parse(await file.text());
-    if (data.app !== 'foodsave') throw new Error('這不是美食一鍵存的備份檔');
+    if (data.app !== 'foodsave') throw new Error('這不是吃喝玩樂地圖的備份檔');
     for (const p of data.places || []) await FoodDB.putPlace(p);
     for (const s of data.shares || []) if (!(await FoodDB.getShare(s.id))) await FoodDB.putShare(s);
     flash(`已匯入 ${(data.places || []).length} 個地點。`);
@@ -735,7 +742,7 @@ async function inspectTakeout() {
     const { csvs, others } = await Takeout.inspect(files);
     out.innerHTML = '';
     out.append(h('p', { text: `找到 ${csvs.length} 個 CSV，共 ${csvs.reduce((s, c) => s + c.rowCount, 0)} 列。` }));
-    const lines = [`Takeout 欄位報告（美食一鍵存 v${APP_VERSION}）`, `CSV 數：${csvs.length}`];
+    const lines = [`Takeout 欄位報告（吃喝玩樂地圖 v${APP_VERSION}）`, `CSV 數：${csvs.length}`];
     for (const c of csvs) lines.push(`- ${c.name}：${c.rowCount} 列；欄位：${c.header.map((x, i) => `${x}（有填 ${c.filled[i]}）`).join('、')}`);
     if (others.length) lines.push('其他檔案：' + others.join('、'));
     out.append(h('button', { class: 'primary', text: '複製欄位報告', onclick: () => copyText(lines.join('\n')) }));

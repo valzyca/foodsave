@@ -1,7 +1,7 @@
 {
-  "name": "美食一鍵存",
-  "short_name": "美食一鍵存",
-  "description": "從短影音 App 分享美食影片進來，AI 找出店家並分類。",
+  "name": "吃喝玩樂地圖",
+  "short_name": "吃喝玩樂地圖",
+  "description": "從短影音 App 分享吃喝玩樂的影片進來，AI 找出地點並分類。",
   "id": "./",
   "start_url": "./",
   "scope": "./",

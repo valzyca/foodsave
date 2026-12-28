@@ -3,7 +3,7 @@
   const API = 'https://generativelanguage.googleapis.com';
   const INLINE_LIMIT = 15 * 1024 * 1024; // 超過就先上傳到 Gemini 暫存（48 小時後 Google 自動刪除）
 
-  const CATEGORIES = ['美食', '甜點', '咖啡', '飲料', '酒吧', '住宿', '景點', '購物', '玩具店', '露營', '步道', '汽車', '其他'];
+  const CATEGORIES = ['美食', '甜點', '咖啡', '飲料', '酒吧', '住宿', '景點', '親子', '玩樂體驗', '展覽', '購物', '玩具店', '露營', '步道', '溫泉', '汽車', '其他'];
   const PRICES = ['平價', '中等', '偏貴', '好吃也好貴', '不確定'];
   const MEALS = ['早餐', '午餐', '晚餐', '宵夜', '點心'];
 
@@ -25,7 +25,7 @@
             city: { type: 'STRING', description: '縣市，例如 新北市、東京都' },
             district: { type: 'STRING', description: '行政區，例如 蘆洲區、澀谷區' },
             category: { type: 'STRING', enum: CATEGORIES },
-            items: { type: 'ARRAY', items: { type: 'STRING' }, description: '介紹到的品項，例如 油飯、牛肉麵' },
+            items: { type: 'ARRAY', items: { type: 'STRING' }, description: '餐飲寫品項（例如 油飯）；其他地點寫玩法或亮點（例如 沙坑、夜景）' },
             meals: { type: 'ARRAY', items: { type: 'STRING', enum: MEALS }, description: '適合的用餐時段，可多選；依營業時間和品項判斷' },
             scenes: { type: 'ARRAY', items: { type: 'STRING' }, description: '適合情境，例如 親子、聚餐、約會、一個人、宵夜；看不出來就空陣列' },
             price: { type: 'STRING', enum: PRICES },
@@ -41,13 +41,13 @@
     required: ['summary', 'places'],
   };
 
-  const PROMPT = `你是幫使用者整理美食短影音的助理。請讀附上的截圖、螢幕錄影或影片，加上分享文字，
-找出裡面介紹的「每一家」店或地點（一支影片可能介紹好幾家，全部列出）。
+  const PROMPT = `你是幫使用者整理「吃喝玩樂」短影音的助理。請讀附上的截圖、螢幕錄影或影片，加上分享文字，
+找出裡面介紹的「每一個」地點：餐廳、小吃、甜點、咖啡、飲料、酒吧，也包括景點、親子、玩樂體驗、展覽、住宿、購物、露營、步道、溫泉等（一支影片可能介紹好幾個，全部列出）。
 規則：
 - 店名、地址優先取自貼文說明、字幕、招牌；不要自己編造地址，不確定就留空並降低 confidence。
 - 地區用繁體中文（台灣用「新北市」「蘆洲區」這種寫法）。
-- items 寫影片裡實際介紹的品項。
-- meals 依營業時間和品項判斷適合的時段（早餐、午餐、晚餐、宵夜、點心，可多選），例如 16:00-20:00 的餐車是晚餐，豆花、雞蛋糕是點心。
+- items 寫影片裡實際介紹的品項；非餐飲地點寫介紹到的玩法、設施或亮點（例如 沙坑、夜景、溜滑梯）。
+- meals 只用在吃喝的地點，依營業時間和品項判斷適合的時段（早餐、午餐、晚餐、宵夜、點心，可多選），例如 16:00-20:00 的餐車是晚餐，豆花、雞蛋糕是點心。
 - scenes 和 price 盡量依內容推測（例如攤販、市場通常是平價），真的看不出來才留空。
 - 如果是餐車、市集、快閃店，eventTime 寫出攤日期時段，address 寫出攤地點。
 - 截圖若只看到影片畫面、看不到店名，places 回空陣列，needMore 說明要補什麼。
