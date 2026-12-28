@@ -111,9 +111,23 @@
         </div>
       </section>
 
+      <section class="card">
+        <h2>我的清單（Google 地圖）</h2>
+        <p class="muted">把你在 Google 地圖建的清單名稱匯進來當分類，AI 分析時會建議放進哪些清單。Google 地圖沒有開放直接讀清單，要用 Takeout 匯出檔：</p>
+        <ol class="steps">
+          <li>用 Chrome 開 <a href="https://takeout.google.com/" target="_blank" rel="noopener">takeout.google.com</a>，按「取消全選」。</li>
+          <li>往下找到「已儲存」（有些語言叫「Saved」），勾起來，按「下一步」→「建立匯出作業」。</li>
+          <li>收到 Google 的信後下載 zip，在下面選這個檔案。</li>
+        </ol>
+        <label class="file-pick">選擇 Takeout 匯出檔（zip 或 csv）<input type="file" id="lists-files" accept=".zip,.csv,application/zip,text/csv" multiple></label>
+        <div id="lists-import"></div>
+        <div id="my-lists"></div>
+        <div class="tag-add"><input id="list-new" placeholder="也可以手動加清單名稱"><button id="list-add">加</button></div>
+      </section>
+
       <section class="card" id="takeout">
         <h2>看 Google Takeout 匯出檔的欄位</h2>
-        <p class="muted">選 Takeout 匯出的 zip（或 csv）。只在手機上讀，不會上傳、不會改檔案。v0.3 會用來匯入舊清單。</p>
+        <p class="muted">選 Takeout 匯出的 zip（或 csv）。只在手機上讀，不會上傳、不會改檔案。用來確認欄位，匯入清單名稱請用上面的「我的清單」。</p>
         <label class="file-pick">選擇檔案<input type="file" id="takeout-files" accept=".zip,.csv,application/zip,text/csv" multiple></label>
         <div id="takeout-result"></div>
       </section>

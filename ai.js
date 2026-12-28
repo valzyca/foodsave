@@ -3,7 +3,7 @@
   const API = 'https://generativelanguage.googleapis.com';
   const INLINE_LIMIT = 15 * 1024 * 1024; // 超過就先上傳到 Gemini 暫存（48 小時後 Google 自動刪除）
 
-  const CATEGORIES = ['美食', '甜點', '咖啡', '飲料', '酒吧', '住宿', '景點', '親子', '玩樂體驗', '展覽', '購物', '玩具店', '露營', '步道', '溫泉', '汽車', '其他'];
+  const CATEGORIES = ['美食', '住宿', '景點', '親子', '玩樂體驗', '展覽', '購物', '玩具店', '露營', '步道', '溫泉', '汽車', '其他'];
   const PRICES = ['平價', '中等', '偏貴', '好吃也好貴', '不確定'];
   const MEALS = ['早餐', '午餐', '晚餐', '宵夜', '點心'];
 
@@ -24,7 +24,7 @@
             country: { type: 'STRING', description: '國家，例如 台灣、日本' },
             city: { type: 'STRING', description: '縣市，例如 新北市、東京都' },
             district: { type: 'STRING', description: '行政區，例如 蘆洲區、澀谷區' },
-            category: { type: 'STRING', enum: CATEGORIES },
+            category: { type: 'STRING', enum: CATEGORIES, description: '吃的喝的（餐廳、小吃、甜點、咖啡、飲料、酒吧）一律是「美食」' },
             items: { type: 'ARRAY', items: { type: 'STRING' }, description: '餐飲寫品項（例如 油飯）；其他地點寫玩法或亮點（例如 沙坑、夜景）' },
             meals: { type: 'ARRAY', items: { type: 'STRING', enum: MEALS }, description: '適合的用餐時段，可多選；依營業時間和品項判斷' },
             scenes: { type: 'ARRAY', items: { type: 'STRING' }, description: '適合情境，例如 親子、聚餐、約會、一個人、宵夜；看不出來就空陣列' },
@@ -46,6 +46,7 @@
 規則：
 - 店名、地址優先取自貼文說明、字幕、招牌；不要自己編造地址，不確定就留空並降低 confidence。
 - 地區用繁體中文（台灣用「新北市」「蘆洲區」這種寫法）。
+- 吃的喝的（餐廳、小吃、甜點、咖啡、飲料、酒吧）category 一律寫「美食」，是甜點、咖啡、飲料或酒吧的話寫進 items。
 - items 寫影片裡實際介紹的品項；非餐飲地點寫介紹到的玩法、設施或亮點（例如 沙坑、夜景、溜滑梯）。
 - meals 只用在吃喝的地點，依營業時間和品項判斷適合的時段（早餐、午餐、晚餐、宵夜、點心，可多選），例如 16:00-20:00 的餐車是晚餐，豆花、雞蛋糕是點心。
 - scenes 和 price 盡量依內容推測（例如攤販、市場通常是平價），真的看不出來才留空。
@@ -142,7 +143,7 @@
   }
 
   // share: 收件匣的一筆；回傳 { summary, creator, needMore, places[] }
-  async function analyze(share, { key, model, onStatus }) {
+  async function analyze(share, { key, model, onStatus, lists = [] }) {
     if (!key) throw new Error('還沒輸入 Gemini 金鑰，請到「設定」貼上。');
     const f = share.fields || {};
     const parts = [];
@@ -150,7 +151,14 @@
     if (f.title) ctx.push('分享標題：' + f.title);
     if (f.text) ctx.push('分享文字：' + f.text);
     if (f.url) ctx.push('分享連結：' + f.url);
-    parts.push({ text: PROMPT + '\n\n' + (ctx.join('\n') || '（沒有分享文字）') });
+    let prompt = PROMPT;
+    const schema = JSON.parse(JSON.stringify(SCHEMA));
+    if (lists.length) {
+      // 使用者自己在 Google 地圖建的清單：請 AI 從裡面挑適合的
+      schema.properties.places.items.properties.lists = { type: 'ARRAY', items: { type: 'STRING', enum: lists }, description: '這個地點適合放進使用者的哪些清單，可多選；都不適合就空陣列' };
+      prompt += '\n- lists 從使用者自己的清單裡挑適合的（可多選），清單有：' + lists.join('、') + '。依清單名稱的意思判斷，例如「台灣好吃」放台灣的美食、「日本想去的地點」放日本的地點。';
+    }
+    parts.push({ text: prompt + '\n\n' + (ctx.join('\n') || '（沒有分享文字）') });
 
     for (const file of share.files || []) {
       if (!file.blob) continue;
@@ -181,7 +189,7 @@
       headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         contents: [{ role: 'user', parts }],
-        generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA, temperature: 0.2 },
+        generationConfig: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.2 },
       }),
     });
     if (!res.ok) throw await apiError(res);

@@ -140,6 +140,7 @@ pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; background:
 .tag-region { background: #e7f1fb; }
 .tag-category { background: #fde9e4; }
 .tag-item { background: #fff1d6; }
+.tag-list { background: #dff3ef; }
 .tag-meal { background: #ffe3cc; }
 .chip.off { background: #fff; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
 .tag-scene { background: #e6f5ea; }

@@ -1,9 +1,10 @@
 // 吃喝玩樂地圖 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.2.6';
+const APP_VERSION = '0.2.7';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.2.7', '2026-12-28', '吃的喝的統一歸「美食」（原本的甜點、咖啡、飲料、酒吧改記在品項，舊資料自動轉換）。新增「清單」分類：在設定頁選 Google Takeout 匯出檔，就能把你在 Google 地圖建的清單名稱匯進來（也可以手動加），AI 分析時會從這些清單建議歸類，確認卡和編輯標籤時點一下切換。'],
   ['0.2.6', '2026-12-28', '新增 Google 評分和 App 內地圖：每個地點可按「⭐ Google 評分」查星等和評論數，同時對到 Google 地圖上的正確店家，之後「📍 Google 地圖」會直接開到那一家。新增「地圖」分頁，把定位過的地點標在 Google 地圖上，可沿用地點頁的篩選。設定頁新增 Google 地圖金鑰（先用 Demo Key）。依 Google 規定，評分不存檔、每次開 App 按了才查，位置 30 天後重查。'],
   ['0.2.5', '2026-12-28', 'App 改名「吃喝玩樂地圖」。AI 除了吃喝，也會找出景點、親子、玩樂體驗、展覽、溫泉等地點，類別多了親子、玩樂體驗、展覽、溫泉；非餐飲地點的「品項」改記玩法或亮點，也不會出現菜單按鈕。網址和已存的資料都不變。'],
   ['0.2.4', '2026-12-28', '菜單：每家店多了「🔍 搜菜單」（用 Google 搜尋店名＋地區＋菜單）、「🤖 AI 找菜單」（Gemini 上網找官網或點餐平台的菜單，附來源連結和查詢日期）、「📷 讀菜單截圖」（在 Google 地圖看到菜單照片時截圖，AI 抄成文字）。設定頁可另外選找菜單用的模型。'],
@@ -115,11 +116,13 @@ function confirmButton(label, onConfirm, cls = 'danger') {
 
 // ---------- 標籤 ----------
 const TAG_GROUPS = [
-  ['region', '地區'], ['category', '類別'], ['meal', '時段'], ['item', '品項／亮點'], ['scene', '情境'], ['price', '價位'], ['status', '狀態'], ['source', '來源'],
+  ['list', '清單'], ['region', '地區'], ['category', '類別'], ['meal', '時段'], ['item', '品項／亮點'], ['scene', '情境'], ['price', '價位'], ['status', '狀態'], ['source', '來源'],
 ];
 const TAG_LABEL = Object.fromEntries(TAG_GROUPS);
 const STATUSES = ['想去', '去過', '最愛'];
 const MEALS = ['早餐', '午餐', '晚餐', '宵夜', '點心'];
+let MY_LISTS = []; // 從 Google 地圖匯入的清單名稱
+const OLD_FOOD_CATEGORIES = ['甜點', '咖啡', '飲料', '酒吧'];
 
 function emptyTags() { return Object.fromEntries(TAG_GROUPS.map(([g]) => [g, []])); }
 function uniq(arr) { return [...new Set(arr.map((s) => String(s || '').trim()).filter(Boolean))]; }
@@ -130,6 +133,7 @@ function draftFromAI(p, share) {
   tags.region = uniq([p.country, p.city, p.district]);
   tags.category = uniq([p.category]);
   tags.meal = MEALS.filter((m) => (p.meals || []).includes(m));
+  tags.list = MY_LISTS.filter((l) => (p.lists || []).includes(l));
   tags.item = uniq(p.items || []);
   tags.scene = uniq(p.scenes || []);
   tags.price = p.price && p.price !== '不確定' ? [p.price] : [];
@@ -150,13 +154,15 @@ function tagEditor(tags, onChange, { groups = TAG_GROUPS.filter(([g]) => g !== '
     box.innerHTML = '';
     for (const [g, label] of groups) {
       const row = h('div', { class: 'tag-row' }, h('span', { class: 'tag-group', text: label }));
-      if (g === 'meal') {
-        // 時段固定五個，點一下切換
-        for (const m of MEALS) {
-          const on = (tags.meal || []).includes(m);
-          row.append(h('button', { class: 'chip tag-meal' + (on ? '' : ' off'), 'aria-pressed': on ? 'true' : 'false', text: m, onclick: () => {
-            const cur = tags.meal || [];
-            tags.meal = MEALS.filter((x) => (x === m ? !on : cur.includes(x)));
+      if (g === 'meal' || g === 'list') {
+        // 時段固定五個、清單來自 Google 地圖：點一下切換
+        const options = g === 'meal' ? MEALS : uniq([...MY_LISTS, ...(tags.list || [])]);
+        if (g === 'list' && !options.length) continue;
+        for (const m of options) {
+          const on = (tags[g] || []).includes(m);
+          row.append(h('button', { class: 'chip tag-' + g + (on ? '' : ' off'), 'aria-pressed': on ? 'true' : 'false', text: m, onclick: () => {
+            const cur = tags[g] || [];
+            tags[g] = options.filter((x) => (x === m ? !on : cur.includes(x)));
             onChange(); draw();
           } }));
         }
@@ -169,7 +175,7 @@ function tagEditor(tags, onChange, { groups = TAG_GROUPS.filter(([g]) => g !== '
       }
       box.append(row);
     }
-    const sel = h('select', {}, ...groups.filter(([g]) => g !== 'meal').map(([g, l]) => h('option', { value: g, text: l })));
+    const sel = h('select', {}, ...groups.filter(([g]) => g !== 'meal' && g !== 'list').map(([g, l]) => h('option', { value: g, text: l })));
     sel.value = 'scene';
     const input = h('input', { placeholder: '新增標籤', enterkeyhint: 'done' });
     const add = () => {
@@ -240,7 +246,7 @@ async function analyzeShare(id, { force } = {}) {
   renderInbox();
   try {
     const out = await FoodAI.analyze(share, {
-      key: s.key, model: s.model,
+      key: s.key, model: s.model, lists: MY_LISTS,
       onStatus: (t) => { progress.set(id, t); const el = $(`[data-share="${id}"] .progress`); if (el) el.textContent = t; },
     });
     share.ai = out;
@@ -712,7 +718,7 @@ async function locateMissing() {
 }
 
 // ---------- 菜單 ----------
-const FOOD_CATEGORIES = ['美食', '甜點', '咖啡', '飲料', '酒吧'];
+const FOOD_CATEGORIES = ['美食', ...OLD_FOOD_CATEGORIES];
 function isFoodPlace(p) {
   const c = p.tags.category || [];
   return !c.length || c.some((x) => FOOD_CATEGORIES.includes(x)) || (p.tags.meal || []).length > 0;
@@ -872,6 +878,57 @@ async function importBackup(file) {
   }
 }
 
+// ---------- 我的清單（Google 地圖） ----------
+async function loadLists() { MY_LISTS = await FoodDB.getSetting('myLists', []); }
+
+async function saveLists(lists) {
+  MY_LISTS = uniq(lists);
+  await FoodDB.setSetting('myLists', MY_LISTS);
+  renderLists();
+}
+
+function renderLists() {
+  const box = $('#my-lists');
+  box.innerHTML = '';
+  if (!MY_LISTS.length) { box.append(h('p', { class: 'muted', text: '還沒有清單。' })); return; }
+  const chips = h('div', { class: 'chips' });
+  for (const l of MY_LISTS) {
+    chips.append(h('span', { class: 'chip tag-list' }, l,
+      h('button', { class: 'x', text: '×', 'aria-label': '移除 ' + l, onclick: () => saveLists(MY_LISTS.filter((x) => x !== l)) })));
+  }
+  box.append(chips);
+}
+
+// 從 Takeout 匯出檔讀清單名稱：每個清單是一個 CSV，檔名就是清單名稱
+async function importListNames() {
+  const files = [...$('#lists-files').files];
+  const out = $('#lists-import');
+  if (!files.length) return;
+  out.textContent = '讀取中…';
+  try {
+    const { csvs } = await Takeout.inspect(files);
+    const found = csvs.map((c) => ({ name: c.name.split('/').pop().replace(/\.csv$/i, ''), rows: c.rowCount }))
+      .filter((x) => x.name);
+    if (!found.length) { out.textContent = '這個檔案裡沒有找到清單（CSV）。請確認 Takeout 有勾「已儲存」或「地圖（你的地點）」。'; return; }
+    out.innerHTML = '';
+    out.append(h('p', { text: `找到 ${found.length} 個清單，勾選要匯入的：` }));
+    const boxes = found.map((x) => {
+      const cb = h('input', { type: 'checkbox' });
+      cb.checked = !MY_LISTS.includes(x.name);
+      out.append(h('label', { class: 'check' }, cb, `${x.name}（${x.rows} 個地點）`, MY_LISTS.includes(x.name) ? h('span', { class: 'muted', text: '已有' }) : null));
+      return [cb, x.name];
+    });
+    out.append(h('button', { class: 'primary', text: '匯入勾選的清單名稱', onclick: async () => {
+      const picked = boxes.filter(([cb]) => cb.checked).map(([, n]) => n);
+      await saveLists([...MY_LISTS, ...picked]);
+      out.innerHTML = '';
+      flash(`已匯入 ${picked.length} 個清單名稱。清單裡的地點之後再匯入。`);
+    } }));
+  } catch (err) {
+    out.textContent = '讀不了：' + (err.message || err);
+  }
+}
+
 async function inspectTakeout() {
   const files = [...$('#takeout-files').files];
   const out = $('#takeout-result');
@@ -921,6 +978,11 @@ async function init() {
     $('#maps-key-status').textContent = $('#maps-key').value.trim() ? '已儲存。到「地點」按「⭐ Google 評分」試試看。' : '已清除。';
   });
   $('#locate-missing').addEventListener('click', locateMissing);
+  $('#lists-files').addEventListener('change', importListNames);
+  $('#list-add').addEventListener('click', () => {
+    const v = $('#list-new').value.trim();
+    if (v) { saveLists([...MY_LISTS, ...v.split(/[,，、]+/)]); $('#list-new').value = ''; }
+  });
   $('#export-backup').addEventListener('click', exportBackup);
   $('#import-backup').addEventListener('change', (e) => e.target.files[0] && importBackup(e.target.files[0]));
   $('#takeout-files').addEventListener('change', inspectTakeout);
@@ -929,6 +991,31 @@ async function init() {
     deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; $('#install-btn').hidden = true;
   });
 
+  await loadLists();
+  renderLists();
+  // v0.2.7：甜點、咖啡、飲料、酒吧併入「美食」，原本的類別改記在品項
+  for (const p of await FoodDB.listPlaces()) {
+    const cat = p.tags.category || [];
+    const old = cat.filter((c) => OLD_FOOD_CATEGORIES.includes(c));
+    if (old.length) {
+      p.tags.category = uniq([...cat.filter((c) => !OLD_FOOD_CATEGORIES.includes(c)), '美食']);
+      p.tags.item = uniq([...old, ...(p.tags.item || [])]);
+      await FoodDB.putPlace(p);
+    }
+  }
+  for (const s of await FoodDB.listShares()) {
+    let changed = false;
+    for (const d of s.drafts || []) {
+      const cat = d.tags.category || [];
+      const old = cat.filter((c) => OLD_FOOD_CATEGORIES.includes(c));
+      if (old.length) {
+        d.tags.category = uniq([...cat.filter((c) => !OLD_FOOD_CATEGORIES.includes(c)), '美食']);
+        d.tags.item = uniq([...old, ...(d.tags.item || [])]);
+        changed = true;
+      }
+    }
+    if (changed) await FoodDB.putShare(s);
+  }
   // v0.1 留下的舊紀錄沒有狀態，當成新的
   for (const s of await FoodDB.listShares()) {
     if (!s.status) { s.status = 'new'; s.updatedAt = s.receivedAt; await FoodDB.putShare(s); }
