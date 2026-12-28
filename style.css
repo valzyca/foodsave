@@ -96,6 +96,11 @@ pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; background:
 .p-fb { background: #e4ecfd; color: #1c4fb5; }
 .p-threads { background: #ececec; color: #222; }
 .p-xhs { background: #ffe5e8; color: #c4182e; }
+.url-field { margin: 4px 0 6px; }
+.url-field label { display: block; margin-bottom: 2px; }
+.url-row { display: flex; gap: 6px; }
+.url-row input { flex: 1; min-width: 0; font-size: 13px; }
+.url-row button, .url-row .button-like { flex: none; font-size: 14px; padding: 6px 10px; }
 .links a { display: block; font-size: 13px; word-break: break-all; }
 .files { display: flex; gap: 8px; overflow-x: auto; margin-top: 8px; }
 .files img { height: 150px; border-radius: 8px; border: 1px solid var(--line); }

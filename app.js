@@ -1,8 +1,9 @@
 // 美食一鍵存 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.2.2';
+const APP_VERSION = '0.2.3';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 
 const CHANGELOG = [
+  ['0.2.3', '2026-12-28', '收件匣每一筆都有「影片網址」欄：從分享選單進來會自動帶入；只有截圖的那筆可以按「貼上」一鍵貼剪貼簿的網址，存店時會連到這個網址。'],
   ['0.2.2', '2026-12-26', '確認卡每家店都加上「📍 Google 地圖」按鈕，存入前就能用店名＋地址開 Google 地圖核對；地點頁的按鈕改成同樣樣式。'],
   ['0.2.1', '2026-12-26', '新增「時段」標籤：早餐、午餐、晚餐、宵夜、點心，AI 會先建議，確認卡和編輯標籤時點一下就能切換。AI 會盡量推測情境和價位。'],
   ['0.2.0', '2026-12-21', '分享進來自動交給 Gemini 分析截圖、螢幕錄影和 YouTube 影片，列出影片裡的每一家店和建議標籤；確認卡可以勾店、改標籤，確認後自動歸類，每家店都連回原影片。新增地點、標籤、設定三個分頁；分享連結後 3 分鐘內再分享截圖或錄影會合成同一筆；連結自動去掉追蹤參數；備份匯出匯入。'],
@@ -344,8 +345,10 @@ function shareCard(share, compact) {
     h('span', { class: 'state', text: STATUS_TEXT[share.status] || share.status }),
     h('time', { class: 'muted', text: fmtTime(share.receivedAt) })));
 
-  if (urls.length) {
-    card.append(h('div', { class: 'links' }, ...urls.map((u) => h('a', { href: u, target: '_blank', rel: 'noopener', text: u }))));
+  if (compact) {
+    if (urls.length) card.append(h('div', { class: 'links' }, ...urls.map((u) => h('a', { href: u, target: '_blank', rel: 'noopener', text: u }))));
+  } else {
+    card.append(urlField(share, urls));
   }
   const files = share.files || [];
   if (files.length && !compact) {
@@ -395,6 +398,36 @@ function shareCard(share, compact) {
     h('button', { text: '複製', onclick: () => copyText(rawReport(share)) }));
   card.append(raw);
   return card;
+}
+
+// 影片網址欄：從分享選單進來會自動帶入；只有截圖時可以一鍵貼上
+function urlField(share, urls) {
+  const input = h('input', { type: 'url', value: urls[0] || '', placeholder: '影片網址（從分享選單進來會自動帶入）', inputmode: 'url' });
+  const open = h('a', { class: 'button-like', target: '_blank', rel: 'noopener', text: '開啟' });
+  const sync = () => { open.href = input.value || '#'; open.hidden = !input.value; };
+  const save = async (v) => {
+    const u = FoodUtil.extractUrls(v)[0] || v.trim();
+    input.value = u ? FoodUtil.cleanUrl(u) : '';
+    share.fields = Object.assign({}, share.fields, { url: input.value });
+    // 換網址時把文字裡的舊網址拿掉，避免兩個網址混在一起
+    if (share.fields.text) share.fields.text = share.fields.text.replace(/https?:\/\/\S+/g, '').trim();
+    share.updatedAt = new Date().toISOString();
+    await FoodDB.putShare(share);
+    sync();
+    renderInbox();
+  };
+  input.addEventListener('change', () => save(input.value));
+  const paste = h('button', { text: '貼上', onclick: async () => {
+    try {
+      const t = await navigator.clipboard.readText();
+      if (!FoodUtil.extractUrls(t).length) { flash('剪貼簿裡沒有網址。'); return; }
+      save(t);
+    } catch (_) { input.focus(); flash('無法讀剪貼簿，請長按欄位貼上。'); }
+  } });
+  sync();
+  return h('div', { class: 'url-field' },
+    h('label', { class: 'muted', text: urls.length ? '影片網址（已自動帶入）' : '影片網址（這筆沒有網址，可以貼上）' }),
+    h('div', { class: 'url-row' }, input, paste, open));
 }
 
 function rawReport(share) {
