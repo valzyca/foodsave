@@ -1,9 +1,10 @@
 // 吃喝玩樂地圖 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.2.5';
+const APP_VERSION = '0.2.6';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.2.6', '2026-12-28', '新增 Google 評分和 App 內地圖：每個地點可按「⭐ Google 評分」查星等和評論數，同時對到 Google 地圖上的正確店家，之後「📍 Google 地圖」會直接開到那一家。新增「地圖」分頁，把定位過的地點標在 Google 地圖上，可沿用地點頁的篩選。設定頁新增 Google 地圖金鑰（先用 Demo Key）。依 Google 規定，評分不存檔、每次開 App 按了才查，位置 30 天後重查。'],
   ['0.2.5', '2026-12-28', 'App 改名「吃喝玩樂地圖」。AI 除了吃喝，也會找出景點、親子、玩樂體驗、展覽、溫泉等地點，類別多了親子、玩樂體驗、展覽、溫泉；非餐飲地點的「品項」改記玩法或亮點，也不會出現菜單按鈕。網址和已存的資料都不變。'],
   ['0.2.4', '2026-12-28', '菜單：每家店多了「🔍 搜菜單」（用 Google 搜尋店名＋地區＋菜單）、「🤖 AI 找菜單」（Gemini 上網找官網或點餐平台的菜單，附來源連結和查詢日期）、「📷 讀菜單截圖」（在 Google 地圖看到菜單照片時截圖，AI 抄成文字）。設定頁可另外選找菜單用的模型。'],
   ['0.2.3', '2026-12-28', '收件匣每一筆都有「影片網址」欄：從分享選單進來會自動帶入；只有截圖的那筆可以按「貼上」一鍵貼剪貼簿的網址，存店時會連到這個網址。'],
@@ -199,6 +200,7 @@ async function settings() {
     model: await FoodDB.getSetting('geminiModel', DEFAULT_MODEL),
     auto: await FoodDB.getSetting('autoAnalyze', true),
     menuModel: await FoodDB.getSetting('menuModel', DEFAULT_MENU_MODEL),
+    mapsKey: await FoodDB.getSetting('mapsKey', ''),
   };
 }
 
@@ -514,6 +516,7 @@ async function saveManual() {
 let filters = []; // [{g, v}]
 
 function mapsUrl(p) {
+  if (p.google && p.google.mapsUri) return p.google.mapsUri;
   const q = [p.name, p.branch, p.address].filter(Boolean).join(' ');
   return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q);
 }
@@ -542,6 +545,7 @@ function placeCard(p) {
     h('h3', { text: p.name + (p.branch ? ' ' + p.branch : '') }),
     statusPicker(p)));
   if (p.address) card.append(h('p', { class: 'addr', text: p.address }));
+  card.append(ratingBlock(p));
   if (p.eventTime) card.append(h('p', { class: 'event', text: '限時出現：' + p.eventTime }));
   const chips = h('div', { class: 'chips' });
   for (const [g] of TAG_GROUPS) {
@@ -572,6 +576,139 @@ function placeCard(p) {
     confirmButton('刪除', async () => { await FoodDB.deletePlace(p.id); renderPlaces(); }));
   card.append(actions, editBox);
   return card;
+}
+
+// ---------- Google 評分 ----------
+function stars(r) { return '★'.repeat(Math.round(r)) + '☆'.repeat(5 - Math.round(r)); }
+
+function ratingBlock(p) {
+  const box = h('div', { class: 'rating-box' });
+  const draw = (msg) => {
+    box.innerHTML = '';
+    const r = FoodMaps.cachedRating(p);
+    if (r) {
+      box.append(h('span', { class: 'rating' }, h('b', { text: r.rating.toFixed(1) }), ' ', h('span', { class: 'stars', text: stars(r.rating) }),
+        ` ${r.count.toLocaleString()} 則評論`), h('span', { class: 'muted', text: '・Google 地圖' }));
+    } else if (p.google && p.google.placeId && !msg) {
+      box.append(h('span', { class: 'muted', text: '已對到 Google 地圖：' + (p.google.name || p.name) }));
+    }
+    if (msg) box.append(h('span', { class: msg.startsWith('✗') ? 'error' : 'progress', text: msg }));
+    box.append(h('button', { class: 'small-btn', text: r ? '重新整理' : '⭐ Google 評分', onclick: fetchRating }));
+  };
+  const fetchRating = async () => {
+    const s = await settings();
+    if (!s.mapsKey) { flash('請先到「設定」輸入 Google 地圖金鑰。'); go('settings'); return; }
+    draw('查詢中…');
+    try {
+      if (p.google && p.google.placeId) {
+        const c = await FoodMaps.details(p.google.placeId, s.mapsKey);
+        FoodMaps.attach(p, c);
+        await FoodDB.putPlace(p);
+        draw();
+        return;
+      }
+      const list = await FoodMaps.search(p, s.mapsKey);
+      if (!list.length) { draw('✗ Google 地圖找不到這家，可以改店名或地址再試。'); return; }
+      // 讓你確認是哪一家（同名分店很多時）
+      box.innerHTML = '';
+      box.append(h('p', { class: 'muted', text: '是哪一家？' }));
+      for (const c of list) {
+        box.append(h('div', { class: 'gcand' },
+          h('div', {}, h('b', { text: c.name }), h('br'), h('span', { class: 'muted', text: c.address }),
+            c.rating != null ? h('div', { class: 'rating', text: `${c.rating.toFixed(1)} ${stars(c.rating)}（${c.count.toLocaleString()}）` }) : null),
+          h('button', { class: 'primary', text: '是這家', onclick: async () => {
+            FoodMaps.attach(p, c);
+            p.updatedAt = new Date().toISOString();
+            await FoodDB.putPlace(p);
+            renderPlaces();
+          } })));
+      }
+      box.append(h('button', { text: '都不是', onclick: () => draw() }));
+    } catch (err) {
+      draw('✗ ' + ((err && err.message) || err));
+    }
+  };
+  draw();
+  return box;
+}
+
+// ---------- 地圖 ----------
+let gmap = null;
+let gmarkers = [];
+let ginfo = null;
+
+function filteredPlaces(all) {
+  const q = $('#place-search').value.trim().toLowerCase();
+  return all.filter((p) => filters.every((f) => (p.tags[f.g] || []).includes(f.v))
+    && (!q || [p.name, p.branch, p.address, ...Object.values(p.tags).flat(), ...p.sources.map((s) => s.summary)].join(' ').toLowerCase().includes(q)));
+}
+
+async function renderMap() {
+  const s = await settings();
+  const st = $('#map-status');
+  const af = $('#map-filters');
+  af.innerHTML = '';
+  for (const f of filters) af.append(h('span', { class: 'chip active tag-' + f.g, text: `${TAG_LABEL[f.g]}：${f.v}` }));
+  if (filters.length) af.append(h('button', { class: 'link', text: '清除篩選', onclick: () => { filters = []; renderMap(); } }));
+  if (!s.mapsKey) { st.textContent = '請先到「設定」輸入 Google 地圖金鑰（Demo Key 就可以）。'; return; }
+  const list = filteredPlaces(await FoodDB.listPlaces());
+  const located = list.filter((p) => FoodMaps.locationOf(p));
+  const missing = list.filter((p) => !FoodMaps.locationOf(p));
+  st.textContent = `地圖上 ${located.length} 個地點` + (missing.length ? `，${missing.length} 個還沒定位。` : '。');
+  $('#locate-missing').hidden = !missing.length;
+  $('#locate-missing').textContent = `定位還沒定位的（${Math.min(missing.length, 10)} 家）`;
+  try {
+    await FoodMaps.loadMapsJs(s.mapsKey);
+    const { Map, InfoWindow } = await google.maps.importLibrary('maps');
+    const { AdvancedMarkerElement } = await google.maps.importLibrary('marker');
+    if (!gmap) {
+      gmap = new Map($('#map'), { center: { lat: 23.7, lng: 121 }, zoom: 7, mapId: 'DEMO_MAP_ID', gestureHandling: 'greedy', clickableIcons: false });
+      ginfo = new InfoWindow();
+    }
+    gmarkers.forEach((m) => { m.map = null; });
+    gmarkers = [];
+    const bounds = new google.maps.LatLngBounds();
+    for (const p of located) {
+      const loc = FoodMaps.locationOf(p);
+      const m = new AdvancedMarkerElement({ map: gmap, position: loc, title: p.name });
+      m.addListener('click', () => {
+        const r = FoodMaps.cachedRating(p);
+        const div = h('div', { class: 'info' }, h('b', { text: p.name + (p.branch ? ' ' + p.branch : '') }),
+          r ? h('div', { text: `${r.rating.toFixed(1)} ${stars(r.rating)}（${r.count.toLocaleString()}）` }) : null,
+          h('div', { class: 'muted', text: [...(p.tags.category || []), ...(p.tags.item || []).slice(0, 3)].join('・') }),
+          h('a', { href: mapsUrl(p), target: '_blank', rel: 'noopener', text: '📍 開 Google 地圖' }),
+          ...(p.sources || []).filter((x) => x.url).slice(0, 2).map((x) => h('a', { href: x.url, target: '_blank', rel: 'noopener', text: '▶ ' + x.platform })));
+        ginfo.setContent(div);
+        ginfo.open({ map: gmap, anchor: m });
+      });
+      gmarkers.push(m);
+      bounds.extend(loc);
+    }
+    if (located.length === 1) { gmap.setCenter(FoodMaps.locationOf(located[0])); gmap.setZoom(15); }
+    else if (located.length > 1) gmap.fitBounds(bounds, 40);
+  } catch (err) {
+    st.textContent = '✗ ' + ((err && err.message) || err);
+  }
+}
+
+// 只定位第一個搜尋結果；同名分店請到地點頁按「⭐ Google 評分」自己選
+async function locateMissing() {
+  const s = await settings();
+  const list = filteredPlaces(await FoodDB.listPlaces()).filter((p) => !FoodMaps.locationOf(p)).slice(0, 10);
+  const st = $('#map-status');
+  let ok = 0;
+  for (const [i, p] of list.entries()) {
+    st.textContent = `定位中 ${i + 1}/${list.length}：${p.name}`;
+    try {
+      const c = p.google && p.google.placeId ? await FoodMaps.details(p.google.placeId, s.mapsKey) : (await FoodMaps.search(p, s.mapsKey))[0];
+      if (c) { FoodMaps.attach(p, c); await FoodDB.putPlace(p); ok++; }
+    } catch (err) {
+      st.textContent = '✗ ' + err.message;
+      return;
+    }
+  }
+  flash(`定位了 ${ok} 家。自動定位用第一個搜尋結果，分店不對的話到「地點」按「⭐ Google 評分」重選。`, 6000);
+  renderMap();
 }
 
 // ---------- 菜單 ----------
@@ -685,6 +822,7 @@ async function renderSettings() {
   $('#gemini-model').value = s.model;
   $('#auto-analyze').checked = s.auto;
   $('#menu-model').value = s.menuModel;
+  $('#maps-key').value = s.mapsKey;
   $('#key-status').textContent = s.key ? '已有金鑰。' : '還沒輸入金鑰。';
 }
 
@@ -695,6 +833,7 @@ async function saveKey() {
   await FoodDB.setSetting('geminiModel', model);
   await FoodDB.setSetting('autoAnalyze', $('#auto-analyze').checked);
   await FoodDB.setSetting('menuModel', $('#menu-model').value.trim() || DEFAULT_MENU_MODEL);
+  await FoodDB.setSetting('mapsKey', $('#maps-key').value.trim());
   const st = $('#key-status');
   if (!key) { st.textContent = '已清除金鑰。'; return; }
   st.textContent = '測試中…';
@@ -754,11 +893,12 @@ async function inspectTakeout() {
 
 // ---------- 分頁 ----------
 function go(view) {
-  for (const v of ['inbox', 'places', 'tags', 'settings']) $('#view-' + v).hidden = v !== view;
+  for (const v of ['inbox', 'places', 'map', 'tags', 'settings']) $('#view-' + v).hidden = v !== view;
   $$('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.go === view));
   if (view === 'inbox') renderInbox();
   if (view === 'places') renderPlaces();
   if (view === 'tags') renderTags();
+  if (view === 'map') renderMap();
   if (view === 'settings') renderSettings();
   window.scrollTo(0, 0);
 }
@@ -776,6 +916,11 @@ async function init() {
   $('#manual-save').addEventListener('click', saveManual);
   $('#place-search').addEventListener('input', () => renderPlaces());
   $('#save-key').addEventListener('click', saveKey);
+  $('#save-maps-key').addEventListener('click', async () => {
+    await FoodDB.setSetting('mapsKey', $('#maps-key').value.trim());
+    $('#maps-key-status').textContent = $('#maps-key').value.trim() ? '已儲存。到「地點」按「⭐ Google 評分」試試看。' : '已清除。';
+  });
+  $('#locate-missing').addEventListener('click', locateMissing);
   $('#export-backup').addEventListener('click', exportBackup);
   $('#import-backup').addEventListener('change', (e) => e.target.files[0] && importBackup(e.target.files[0]));
   $('#takeout-files').addEventListener('change', inspectTakeout);

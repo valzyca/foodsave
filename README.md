@@ -26,7 +26,8 @@
 | 檔案 | 用途 |
 |---|---|
 | index.html、style.css、app.js | 畫面：收件匣、地點、標籤、設定 |
-| ai.js | 呼叫 Gemini 分析截圖、錄影、YouTube |
+| ai.js | 呼叫 Gemini 分析截圖、錄影、YouTube，找菜單 |
+| maps.js | Google 評分、定位、App 內地圖 |
 | manifest.webmanifest | 安裝設定，包含分享選單（share_target） |
 | sw.js | 接收分享、合併 3 分鐘內的分享、離線快取 |
 | db.js | 手機上的資料庫 |

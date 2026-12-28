@@ -1,12 +1,13 @@
 // 吃喝玩樂地圖 Service Worker
 // 版本號改了，舊快取就會清掉。每次發版請和 app.js 的 APP_VERSION 一起改。
-const VERSION = '0.2.5';
+const VERSION = '0.2.6';
 const CACHE = 'foodsave-' + VERSION;
 const SHELL = [
   './',
   './index.html',
   './app.js',
   './ai.js',
+  './maps.js',
   './db.js',
   './takeout.js',
   './style.css',

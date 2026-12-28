@@ -43,6 +43,16 @@
       <div id="places-list"></div>
     </section>
 
+    <!-- 地圖 -->
+    <section class="view" id="view-map" hidden>
+      <div class="card">
+        <p id="map-status" class="muted"></p>
+        <div id="map-filters" class="chips"></div>
+        <button id="locate-missing" hidden></button>
+      </div>
+      <div id="map"></div>
+    </section>
+
     <!-- 標籤 -->
     <section class="view" id="view-tags" hidden>
       <div id="tags-list"></div>
@@ -79,6 +89,20 @@
       </section>
 
       <section class="card">
+        <h2>Google 地圖金鑰</h2>
+        <p class="muted">用來查 Google 評分、對到正確分店、在 App 裡顯示地圖。</p>
+        <ol class="steps">
+          <li>用 Chrome 開 <a href="https://developers.google.com/maps/demo-key" target="_blank" rel="noopener">developers.google.com/maps/demo-key</a>，用個人 Google 帳號登入。</li>
+          <li>照頁面指示建立 Demo Key（不用綁信用卡），複製金鑰。</li>
+          <li>貼到下面按「儲存」。</li>
+        </ol>
+        <p class="hint">Demo Key 每天每種功能 100 次，Google 說只供測試。評分是按了才查；依 Google 規定評分不存檔，關掉 App 後要重查。</p>
+        <input type="password" id="maps-key" placeholder="貼上 Google 地圖金鑰" autocomplete="off">
+        <div class="actions"><button id="save-maps-key" class="primary">儲存</button></div>
+        <p id="maps-key-status" class="muted"></p>
+      </section>
+
+      <section class="card">
         <h2>備份</h2>
         <p class="muted">資料只存在這支手機的 Chrome 裡。清除 Chrome 資料或換手機前請先匯出備份檔（不含截圖）。</p>
         <div class="actions">
@@ -110,6 +134,7 @@
   <nav class="tabs">
     <button data-go="inbox" class="active">收件匣<span class="badge-n" id="inbox-n" hidden></span></button>
     <button data-go="places">地點</button>
+    <button data-go="map">地圖</button>
     <button data-go="tags">標籤</button>
     <button data-go="settings">設定</button>
   </nav>
@@ -117,6 +142,7 @@
   <script src="db.js"></script>
   <script src="takeout.js"></script>
   <script src="ai.js"></script>
+  <script src="maps.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
