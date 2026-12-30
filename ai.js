@@ -32,6 +32,9 @@
             phone: { type: 'STRING' },
             eventTime: { type: 'STRING', description: '如果是餐車、市集、快閃等限時出現的地點，寫出現的日期和時段；固定店家留空' },
             evidence: { type: 'STRING', description: '在哪裡看到這家店的資訊，例如 貼文說明、影片字幕 0:35、招牌' },
+            photoMedia: { type: 'INTEGER', description: '最適合當這個地點封面照的附件編號（看「附件 #編號」）；沒有合適的就 -1' },
+            photoBox: { type: 'ARRAY', items: { type: 'INTEGER' }, description: '封面照在那張圖（或錄影畫面）裡的範圍 [ymin, xmin, ymax, xmax]，0 到 1000；只框食物、店面或景色本身，避開文字、按鈕、字幕、人臉' },
+            photoTime: { type: 'NUMBER', description: '附件是錄影時，最好看的那一格畫面在第幾秒' },
             confidence: { type: 'NUMBER', description: '0 到 1，確定這是一家真實店家且資訊正確的程度' },
           },
           required: ['name', 'category', 'confidence'],
@@ -52,6 +55,7 @@
 - scenes 和 price 盡量依內容推測（例如攤販、市場通常是平價），真的看不出來才留空。
 - 如果是餐車、市集、快閃店，eventTime 寫出攤日期時段，address 寫出攤地點。
 - 截圖若只看到影片畫面、看不到店名，places 回空陣列，needMore 說明要補什麼。
+- photoMedia／photoBox／photoTime：幫每個地點挑一個最像商業攝影的畫面當封面（食物特寫、店面或景色），框的範圍不要包含 App 介面、文字、字幕和人臉；完全沒有合適畫面就 photoMedia=-1。
 - 全部用繁體中文回答。`;
 
   function toBase64(blob) {
@@ -160,9 +164,14 @@
     }
     parts.push({ text: prompt + '\n\n' + (ctx.join('\n') || '（沒有分享文字）') });
 
-    for (const file of share.files || []) {
+    const mediaFiles = []; // 附件編號 → share.files 的位置
+    for (const [fi, file] of (share.files || []).entries()) {
       if (!file.blob) continue;
       const type = file.type || file.blob.type || '';
+      if (/^(image|video)\//.test(type)) {
+        parts.push({ text: `附件 #${mediaFiles.length}（${type.startsWith('video/') ? '螢幕錄影' : '截圖'}）` });
+        mediaFiles.push(fi);
+      }
       if (type.startsWith('image/')) {
         onStatus && onStatus('準備截圖…');
         const small = await shrinkImage(file.blob);
@@ -203,6 +212,7 @@
     let out;
     try { out = JSON.parse(text); } catch (_) { throw new Error('AI 回答格式不對，請按「重新分析」。'); }
     out.places = Array.isArray(out.places) ? out.places : [];
+    out.mediaFiles = mediaFiles;
     out.usage = data.usageMetadata || null;
     out.model = model;
     return out;

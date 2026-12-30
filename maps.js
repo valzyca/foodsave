@@ -82,6 +82,34 @@
     return place.google ? ratingCache.get(place.google.placeId) || null : null;
   }
 
+  // ---- 店家照片（Google 地圖）----
+  // 依 Google 規定照片不存檔、要標示拍攝者，所以只放在記憶體裡，重開 App 會重抓。
+  const photoCache = new Map(); // placeId → { uri, author, authorUri, owner } 或 null（沒有照片）
+  async function storePhoto(placeId, key) {
+    if (photoCache.has(placeId)) return photoCache.get(placeId);
+    const res = await fetch(PLACES + '/places/' + encodeURIComponent(placeId) + '?languageCode=zh-TW', {
+      headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'displayName,photos' },
+    });
+    if (!res.ok) throw await placesError(res);
+    const data = await res.json();
+    const name = (data.displayName && data.displayName.text) || '';
+    const photos = (data.photos || []).map((ph) => {
+      const a = (ph.authorAttributions || [])[0] || {};
+      return { ph, a, owner: !!name && a.displayName === name };
+    });
+    if (!photos.length) { photoCache.set(placeId, null); return null; }
+    // 店家自己上傳的優先，其次挑橫的大圖（比較像正式照片）
+    photos.sort((x, y) => (y.owner - x.owner) || ((y.ph.widthPx >= y.ph.heightPx) - (x.ph.widthPx >= x.ph.heightPx)) || (y.ph.widthPx - x.ph.widthPx));
+    const best = photos[0];
+    const m = await fetch(PLACES + '/' + best.ph.name + '/media?maxWidthPx=900&skipHttpRedirect=true', { headers: { 'X-Goog-Api-Key': key } });
+    if (!m.ok) throw await placesError(m);
+    const media = await m.json();
+    const out = { uri: media.photoUri, author: best.a.displayName || '', authorUri: best.a.uri || '', owner: best.owner };
+    photoCache.set(placeId, out);
+    return out;
+  }
+  function cachedPhoto(placeId) { return photoCache.has(placeId) ? photoCache.get(placeId) : undefined; }
+
   // ---- App 內地圖 ----
   let loading = null;
   function loadMapsJs(key) {
@@ -101,5 +129,5 @@
     return loading;
   }
 
-  root.FoodMaps = { search, details, attach, locationOf, cachedRating, loadMapsJs };
+  root.FoodMaps = { search, details, attach, locationOf, cachedRating, loadMapsJs, storePhoto, cachedPhoto };
 })(window);
