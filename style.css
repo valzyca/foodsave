@@ -199,7 +199,7 @@ pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; background:
 .tile-st { left: 8px; color: var(--red); }
 .tile-event { left: 8px; top: auto; bottom: 58px; background: #eef6ff; color: #1c4fb5; }
 /* 詳細頁 */
-.sheet { position: fixed; inset: 0; z-index: 8; background: var(--bg); overflow-y: auto; padding: 0 12px 90px; }
+.sheet { position: fixed; inset: 0; z-index: 5; background: var(--bg); overflow-y: auto; padding: 0 12px 90px; }
 body.sheet-open { overflow: hidden; }
 .sheet-top { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: max(10px, env(safe-area-inset-top)) 0 8px; }
 .sheet-close { font-weight: 700; }
