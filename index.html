@@ -29,17 +29,16 @@
         <h2>手動加入</h2>
         <p class="muted">iPhone、或分享選單找不到時用。可以貼連結，也可以選截圖或螢幕錄影。</p>
         <textarea id="manual-text" rows="2" placeholder="貼上影片連結或文字"></textarea>
-        <label class="file-pick">截圖或錄影（可不選）<input type="file" id="manual-files" accept="image/*,video/*" multiple></label>
+        <label class="file-pick">📎 選截圖或錄影（可不選）<input type="file" id="manual-files" accept="image/*,video/*" multiple><span class="file-name"></span></label>
         <button id="manual-save" class="primary">加入並分析</button>
       </section>
     </section>
 
     <!-- 地點 -->
     <section class="view" id="view-places" hidden>
-      <div class="card">
-        <input type="search" id="place-search" placeholder="搜尋店名、品項、地址">
-        <div id="active-filters" class="chips"></div>
-      </div>
+      <input type="search" id="place-search" class="board-search" placeholder="搜尋店名、品項、地址">
+      <div id="quick-filters" class="quick" role="group" aria-label="快速篩選"></div>
+      <div id="active-filters" class="chips"></div>
       <div id="places-list"></div>
     </section>
 
@@ -62,11 +61,13 @@
     <section class="view" id="view-settings" hidden>
       <section class="card">
         <h2>Gemini 金鑰</h2>
+        <details class="howto"><summary>怎麼申請（免費）</summary>
         <ol class="steps">
           <li>用 Chrome 開 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>，用你的 Google 帳號登入。</li>
           <li>按「Create API key」（建立 API 金鑰），專案選預設的就好。</li>
           <li>按金鑰旁的複製，貼到下面，按「儲存並測試」。</li>
         </ol>
+        </details>
         <p class="hint">金鑰只存在這支手機，不會上傳到 GitHub。免費方案送出的截圖和錄影會被 Google 拿去改善產品，請避開聊天畫面、地址、電話等私人內容。</p>
         <input type="password" id="gemini-key" placeholder="貼上 Gemini 金鑰" autocomplete="off">
         <label class="field">模型
@@ -78,11 +79,13 @@
             <option value="gemini-2.5-flash">
           </datalist>
         </label>
-        <p class="muted">預設用 gemini-3.1-flash-lite（有免費額度）。如果出現「找不到這個模型」或額度用完，可以換清單裡的其他模型。</p>
         <label class="field">找菜單用的模型
           <input id="menu-model" list="model-list" autocomplete="off">
         </label>
-        <p class="muted">「AI 找菜單」要上網搜尋，預設用 gemini-2.5-flash（免費方案每天約 500 次）。如果出現錯誤可以改成 gemini-2.5-flash-lite。</p>
+        <details class="howto"><summary>模型說明</summary>
+        <p class="muted">預設用 gemini-3.1-flash-lite（有免費額度）。如果出現「找不到這個模型」或額度用完，可以換清單裡的其他模型。</p>
+        <p class="muted">「AI 上網找」菜單要上網搜尋，預設用 gemini-2.5-flash（免費方案每天約 500 次）。如果出現錯誤可以改成 gemini-2.5-flash-lite。</p>
+        </details>
         <label class="check"><input type="checkbox" id="auto-analyze"> 分享進來就自動分析</label>
         <div class="actions"><button id="save-key" class="primary">儲存並測試</button></div>
         <p id="key-status" class="muted"></p>
@@ -90,13 +93,15 @@
 
       <section class="card">
         <h2>Google 地圖金鑰</h2>
-        <p class="muted">用來查 Google 評分、對到正確分店、在 App 裡顯示地圖。</p>
+        <p class="muted">用來查 Google 評分、店家照片、對到正確分店、在 App 裡顯示地圖。</p>
+        <details class="howto"><summary>怎麼申請</summary>
         <ol class="steps">
           <li>用 Chrome 開 <a href="https://developers.google.com/maps/demo-key" target="_blank" rel="noopener">developers.google.com/maps/demo-key</a>，用個人 Google 帳號登入。</li>
           <li>照頁面指示建立 Demo Key（不用綁信用卡），複製金鑰。</li>
           <li>貼到下面按「儲存」。</li>
         </ol>
         <p class="hint">Demo Key 每天每種功能 100 次，Google 說只供測試。評分是按了才查；依 Google 規定評分不存檔，關掉 App 後要重查。</p>
+        </details>
         <input type="password" id="maps-key" placeholder="貼上 Google 地圖金鑰" autocomplete="off">
         <div class="actions"><button id="save-maps-key" class="primary">儲存</button></div>
         <p id="maps-key-status" class="muted"></p>
@@ -113,24 +118,26 @@
 
       <section class="card">
         <h2>我的清單（Google 地圖）</h2>
-        <p class="muted">把你在 Google 地圖建的清單名稱匯進來當分類，AI 分析時會建議放進哪些清單。Google 地圖沒有開放直接讀清單，要用 Takeout 匯出檔：</p>
+        <p class="muted">把你在 Google 地圖建的清單名稱匯進來當分類，AI 分析時會建議放進哪些清單。Google 地圖沒有開放直接讀清單，要用 Takeout 匯出檔。</p>
+        <details class="howto"><summary>怎麼匯出</summary>
         <ol class="steps">
           <li>用 Chrome 開 <a href="https://takeout.google.com/" target="_blank" rel="noopener">takeout.google.com</a>，按「取消全選」。</li>
           <li>往下找到「已儲存」（有些語言叫「Saved」），勾起來，按「下一步」→「建立匯出作業」。</li>
           <li>收到 Google 的信後下載 zip，在下面選這個檔案。</li>
         </ol>
-        <label class="file-pick">選擇 Takeout 匯出檔（zip 或 csv）<input type="file" id="lists-files" accept=".zip,.csv,application/zip,text/csv" multiple></label>
+        </details>
+        <label class="file-pick">📎 選擇 Takeout 匯出檔（zip 或 csv）<input type="file" id="lists-files" accept=".zip,.csv,application/zip,text/csv" multiple><span class="file-name"></span></label>
         <div id="lists-import"></div>
         <div id="my-lists"></div>
         <div class="tag-add"><input id="list-new" placeholder="也可以手動加清單名稱"><button id="list-add">加</button></div>
       </section>
 
-      <section class="card" id="takeout">
-        <h2>看 Google Takeout 匯出檔的欄位</h2>
+      <details class="card" id="takeout">
+        <summary><h2>進階：看 Takeout 匯出檔的欄位</h2></summary>
         <p class="muted">選 Takeout 匯出的 zip（或 csv）。只在手機上讀，不會上傳、不會改檔案。用來確認欄位，匯入清單名稱請用上面的「我的清單」。</p>
-        <label class="file-pick">選擇檔案<input type="file" id="takeout-files" accept=".zip,.csv,application/zip,text/csv" multiple></label>
+        <label class="file-pick">📎 選擇檔案<input type="file" id="takeout-files" accept=".zip,.csv,application/zip,text/csv" multiple><span class="file-name"></span></label>
         <div id="takeout-result"></div>
-      </section>
+      </details>
 
       <section class="card">
         <h2>安裝</h2>

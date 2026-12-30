@@ -307,11 +307,31 @@
     return out;
   }
 
+  // 舊地點重挑封面：給截圖和店名，請 AI 標出每家最適合當封面的位置
+  async function pickCovers(blobs, names, { key, model }) {
+    if (!key) throw new Error('還沒輸入 Gemini 金鑰，請到「設定」貼上。');
+    const parts = [{ text: `下面是 ${blobs.length} 張短影音截圖，編號從 0 開始。請替每個地點（${names.join('、')}）挑一張最適合當封面的圖，並標出裁切範圍。
+封面要像商業攝影：只框食物、店面、景色或活動本身；避開字幕、貼文文字、App 按鈕（例如「觀看更多 Reel」）、人臉特寫和介面。
+box 是 [ymin, xmin, ymax, xmax]，0 到 1000。找不到乾淨又跟這個地點有關的畫面，media 回 -1。` }];
+    for (const [i, b] of blobs.entries()) {
+      parts.push({ text: `圖 #${i}` });
+      const small = await shrinkImage(b, 1600);
+      parts.push({ inline_data: { mime_type: small.type || 'image/jpeg', data: await toBase64(small) } });
+    }
+    const schema = { type: 'OBJECT', properties: { covers: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
+      name: { type: 'STRING' }, media: { type: 'INTEGER' }, box: { type: 'ARRAY', items: { type: 'INTEGER' } } }, required: ['name', 'media'] } } }, required: ['covers'] };
+    const { text } = await callModel(key, model, {
+      contents: [{ role: 'user', parts }],
+      generationConfig: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.1 },
+    });
+    return (JSON.parse(text).covers || []);
+  }
+
   async function testKey(key) {
     const res = await fetch(API + '/v1beta/models?pageSize=1', { headers: { 'x-goog-api-key': key } });
     if (!res.ok) throw await apiError(res);
     return true;
   }
 
-  root.FoodAI = { analyze, testKey, findMenu, readMenuImages, youtubeWatchUrl, CATEGORIES, PRICES, MEALS };
+  root.FoodAI = { analyze, pickCovers, testKey, findMenu, readMenuImages, youtubeWatchUrl, CATEGORIES, PRICES, MEALS };
 })(window);

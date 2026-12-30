@@ -1,9 +1,10 @@
 // 吃喝玩樂地圖 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.3.1';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.3.1', '2026-12-30', '版面整理：收件匣每家店收成一行，點開才編輯；看板上方加一排快速篩選；店家頁的菜單收成一區，編輯和刪除移到最下面，沒照片也有頂圖；確認卡可以「＋ 自己加一家店」（AI 沒認出來的），補截圖按鈕移到截圖旁並改名「＋ 補這支影片的截圖」；AI 會幫舊地點重挑乾淨的封面（不動你自選的）；字放大一點、選檔按鈕改中文、設定頁的申請步驟收起來。'],
   ['0.3.0', '2026-12-30', '「地點」改成圖片看板：一家一張照片，點進去才看標籤、菜單、評分和編輯。封面先用 Google 地圖上那家店的照片（店家自己上傳的優先），找不到才用你分享的截圖或錄影，AI 會自動裁出食物或店面、避開文字和介面。每家店可以「換封面」：一鍵開 Google 圖片或 Pinterest 搜尋這家店，挑好的圖存到相簿再選，或貼上圖片網址。'],
   ['0.2.9', '2026-12-30', '已存入的地點可以按「編輯」直接改店名、分店、地址、限時出現時間和標籤；改了店名或地址會重設 Google 對應，請重按「⭐ Google 評分」選一次。收件匣「最近處理過的」也能「＋ 補截圖重新分析」：已存過的店標「已存過」、預設不勾，勾了只會更新那一筆，不會多一筆重複；新找到的店確認後才存入。改過店名後，用原本的店名再存進來也會認得是同一家。'],
   ['0.2.8', '2026-12-30', 'AI 分析完之後也能「＋ 補截圖或錄影」，補上後會連同原本的內容自動重新分析；重新分析時你在卡片上改過的店名、地址、標籤和勾選都會保留，新找到的店加在後面。收件匣卡片也會顯示目前有幾張截圖。'],
@@ -152,7 +153,7 @@ function draftFromAI(p, share) {
 }
 
 // 可編輯的標籤區：點 × 刪除，下面可以新增
-function tagEditor(tags, onChange, { groups = TAG_GROUPS.filter(([g]) => g !== 'status') } = {}) {
+function tagEditor(tags, onChange, { groups = TAG_GROUPS.filter(([g]) => g !== 'status'), hideEmpty = true } = {}) {
   const box = h('div', { class: 'tag-editor' });
   const draw = () => {
     box.innerHTML = '';
@@ -173,6 +174,7 @@ function tagEditor(tags, onChange, { groups = TAG_GROUPS.filter(([g]) => g !== '
         box.append(row);
         continue;
       }
+      if (hideEmpty && !(tags[g] || []).length) continue;
       for (const v of tags[g] || []) {
         row.append(h('span', { class: 'chip tag-' + g }, v,
           h('button', { class: 'x', 'aria-label': '刪除 ' + v, text: '×', onclick: () => { tags[g] = tags[g].filter((x) => x !== v); onChange(g); draw(); } })));
@@ -264,7 +266,8 @@ async function analyzeShare(id, { force } = {}) {
       // AI 說沒有合適畫面（-1）就不放，免得放到不相干的圖；AI 沒回答這欄才退回第一張截圖
       if (p.photoMedia === -1) file = null;
       else if (!file || !file.blob) { file = (share.files || []).find((f) => f.blob && /^image\//.test(f.type || '')); box = null; }
-      fresh[i].ownPhoto = await FoodPhotos.coverFrom(file, box, p.photoTime);
+      fresh[i].ownPhoto = file ? await FoodPhotos.coverFrom(file, box, p.photoTime) : null;
+      fresh[i].ownPhotoAI = true;
     }
     share.drafts = mergeDrafts(share.drafts || [], fresh);
     share.status = 'review';
@@ -300,7 +303,7 @@ function mergeDrafts(oldDrafts, newDrafts) {
       if (!od.branch && nd.branch) od.branch = nd.branch;
       if (!od.eventTime && nd.eventTime) od.eventTime = nd.eventTime;
       od.aliases = uniq([...(od.aliases || []), ...(nd.aliases || [])]);
-      if (!od.ownPhoto && nd.ownPhoto) od.ownPhoto = nd.ownPhoto;
+      if (!od.ownPhoto && nd.ownPhoto) { od.ownPhoto = nd.ownPhoto; od.ownPhotoAI = true; }
       result.push(od);
     } else {
       nd.isNew = true;
@@ -312,6 +315,7 @@ function mergeDrafts(oldDrafts, newDrafts) {
 }
 
 async function confirmShare(share) {
+  if ((share.drafts || []).some((d) => d.checked && !d.name.trim())) { flash('有勾選的店還沒填店名，請填好或取消勾選。'); return; }
   const chosen = (share.drafts || []).filter((d) => d.checked && d.name.trim());
   if (!chosen.length) { flash('請至少勾一家，或按「略過」。'); return; }
   const places = await FoodDB.listPlaces();
@@ -355,7 +359,7 @@ async function upsertPlace(places, d, share) {
     if (!found.address && d.address) found.address = d.address;
     if (!found.branch && d.branch) found.branch = d.branch;
     if (d.eventTime) found.eventTime = d.eventTime;
-    if (!found.ownPhoto && d.ownPhoto) found.ownPhoto = d.ownPhoto;
+    if ((!found.ownPhoto || !found.ownPhotoAI) && d.ownPhoto) { found.ownPhoto = d.ownPhoto; found.ownPhotoAI = !!d.ownPhotoAI; }
     if (byId) { found.name = d.name.trim() || found.name; found.branch = d.branch.trim(); found.address = d.address.trim(); }
     found.aliases = uniq([...(found.aliases || []), ...(d.aliases || []), d.name]);
     if (!found.sources.some((s) => s.shareId === share.id)) found.sources.push(source);
@@ -368,6 +372,7 @@ async function upsertPlace(places, d, share) {
     eventTime: d.eventTime || '', tags: JSON.parse(JSON.stringify(d.tags)), note: '', sources: [source], createdAt: now, updatedAt: now,
     aliases: uniq([d.name, ...(d.aliases || [])]),
     ownPhoto: d.ownPhoto || null,
+    ownPhotoAI: !!d.ownPhotoAI,
   };
   if (!p.tags.status.length) p.tags.status = ['想去'];
   places.push(p);
@@ -426,11 +431,14 @@ function shareCard(share, compact) {
     }
     card.append(fb);
   }
+  if (!compact && ['review', 'error', 'new'].includes(share.status)) {
+    card.append(h('button', { class: 'add-media', text: '＋ 補這支影片的截圖', onclick: () => pickMediaFor(share) }));
+  }
 
   const actions = h('div', { class: 'actions small' });
   if (compact) {
     if (share.status === 'done') card.append(h('p', { class: 'muted', text: `存了 ${(share.savedPlaceIds || []).length} 家。${share.ai && share.ai.summary ? share.ai.summary : ''}` }));
-    actions.append(h('button', { text: '＋ 補截圖重新分析', onclick: () => pickMediaFor(share) }));
+    actions.append(h('button', { text: '＋ 補這支影片的截圖', onclick: () => pickMediaFor(share) }));
     actions.append(confirmButton('刪除', async () => { await FoodDB.deleteShare(share.id); renderInbox(); }));
     card.append(actions);
     return card;
@@ -453,10 +461,7 @@ function shareCard(share, compact) {
 
   if (share.status === 'review') {
     actions.append(h('button', { class: 'primary', text: '存入勾選的店', onclick: () => confirmShare(share) }));
-    actions.append(h('button', { text: '＋ 補截圖或錄影', onclick: () => pickMediaFor(share) }));
     actions.append(h('button', { text: '重新分析', onclick: () => analyzeShare(share.id, { force: true }) }));
-  } else if (share.status === 'error' || share.status === 'new') {
-    actions.append(h('button', { text: '＋ 補截圖或錄影', onclick: () => pickMediaFor(share) }));
   }
   if (share.status !== 'analyzing') {
     actions.append(h('button', { text: '略過', onclick: async () => { share.status = 'skipped'; await FoodDB.putShare(share); renderInbox(); } }));
@@ -518,35 +523,68 @@ function reviewBlock(share) {
   const ai = share.ai || {};
   const wrap = h('div', { class: 'review' });
   if (ai.summary) wrap.append(h('p', { class: 'summary', text: ai.summary }));
-  if (!share.drafts || !share.drafts.length) {
-    wrap.append(h('p', { class: 'hint', text: ai.needMore || 'AI 沒找到店家。可以補一張展開貼文說明的截圖再分析。' }));
-    return wrap;
-  }
-  if (ai.needMore) wrap.append(h('p', { class: 'muted', text: '提醒：' + ai.needMore }));
+  share.drafts = share.drafts || [];
+  if (!share.drafts.length) {
+    wrap.append(h('p', { class: 'hint', text: (ai.needMore || 'AI 沒找到店家。') + ' 可以按上面「＋ 補這支影片的截圖」補一張看得到招牌或店名的畫面，或按下面「＋ 自己加一家店」。' }));
+  } else if (ai.needMore) wrap.append(h('p', { class: 'muted', text: '提醒：' + ai.needMore }));
   const save = () => FoodDB.putShare(share);
   share.drafts.forEach((d) => {
-    const cand = h('div', { class: 'cand' + (d.checked ? '' : ' off') });
-    const cb = h('input', { type: 'checkbox' });
+    const cand = h('div', { class: 'cand' + (d.checked ? '' : ' off') + (d.open ? ' open' : '') });
+    const cb = h('input', { type: 'checkbox', 'aria-label': '存這家' });
     cb.checked = d.checked;
     cb.addEventListener('change', () => { d.checked = cb.checked; cand.classList.toggle('off', !d.checked); save(); });
     const field = (key, ph) => {
       const i = h('input', { value: d[key] || '', placeholder: ph });
-      i.addEventListener('change', () => { d[key] = i.value; save(); });
-      return i;
+      if (d.manual && key === 'name' && !d.name) setTimeout(() => i.focus(), 50);
+      i.addEventListener('change', () => {
+        d[key] = i.value; if (d.manual && key === 'name') d.aliases = uniq([i.value]);
+        save(); line.querySelector('b').textContent = (d.name + (d.branch ? ' ' + d.branch : '')) || '（還沒填店名）';
+      });
+      return h('label', { class: 'field' }, ph + (d.manual && key === 'name' ? '（必填）' : ''), i);
     };
-    cand.append(h('label', { class: 'cand-head' }, cb, h('span', { text: '存這家' }),
-      d.confidence != null && d.confidence < 0.7 ? h('span', { class: 'low', text: '不太確定' }) : null,
-      d.isNew ? h('span', { class: 'new-badge', text: '新找到' }) : null,
-      d.alreadySaved ? h('span', { class: 'saved-badge', text: '已存過（勾了會更新那一筆）' }) : null,
-      h('a', { class: 'button-like map-btn', href: mapsUrl(d), target: '_blank', rel: 'noopener', text: '📍 Google 地圖',
-        onclick: (e) => { e.currentTarget.href = mapsUrl(d); } })));
-    cand.append(h('div', { class: 'grid2' }, field('name', '店名'), field('branch', '分店')));
-    cand.append(field('address', '地址'));
-    if (d.eventTime) cand.append(h('div', { class: 'event' }, h('b', { text: '限時出現：' }), field('eventTime', '日期時段')));
-    if (d.evidence) cand.append(h('p', { class: 'muted', text: '依據：' + d.evidence }));
-    cand.append(tagEditor(d.tags, (g) => { if (g) d.touched = uniq([...(d.touched || []), g]); save(); }));
+    const thumb = d.ownPhoto ? h('img', { class: 'cand-thumb', src: blobUrl(d.ownPhoto), alt: '' })
+      : h('div', { class: 'cand-thumb ph', text: CAT_EMOJI[(d.tags.category || [])[0]] || '📍' });
+    const sub = [(d.tags.region || []).slice(-1)[0], (d.tags.category || [])[0], ...(d.tags.item || []).slice(0, 2)].filter(Boolean).join('・');
+    const body = h('div', { class: 'cand-body' });
+    const line = h('div', { class: 'cand-line' }, cb, thumb,
+      h('button', { class: 'cand-main', 'aria-expanded': d.open ? 'true' : 'false', onclick: () => {
+        d.open = !d.open; cand.classList.toggle('open', d.open);
+        line.querySelector('.cand-main').setAttribute('aria-expanded', d.open ? 'true' : 'false');
+        if (d.open && !body.firstChild) fill();
+      } },
+        h('b', { text: d.name + (d.branch ? ' ' + d.branch : '') }),
+        h('span', { class: 'cand-sub' }, sub,
+          d.confidence != null && d.confidence < 0.7 ? h('span', { class: 'low', text: '不太確定' }) : null,
+          d.isNew ? h('span', { class: 'new-badge', text: '新找到' }) : null,
+          d.alreadySaved ? h('span', { class: 'saved-badge', text: '已存過' }) : null),
+        h('span', { class: 'chev', 'aria-hidden': 'true', text: '›' })));
+    const fill = () => {
+      body.append(h('div', { class: 'grid2' }, field('name', '店名'), field('branch', '分店')), field('address', '地址'));
+      if (d.alreadySaved) body.append(h('p', { class: 'muted', text: '這家已經存過，勾起來會更新那一筆。' }));
+      if (d.eventTime) body.append(h('div', { class: 'event' }, field('eventTime', '限時出現')));
+      if (d.evidence) body.append(h('p', { class: 'muted', text: '依據：' + d.evidence }));
+      body.append(tagEditor(d.tags, (g) => { if (g) d.touched = uniq([...(d.touched || []), g]); save(); }, { hideEmpty: true }));
+      body.append(h('div', { class: 'actions small' },
+        h('a', { class: 'button-like map-btn', href: mapsUrl(d), target: '_blank', rel: 'noopener', text: '📍 在 Google 地圖確認',
+          onclick: (e) => { e.currentTarget.href = mapsUrl(d); } }),
+        d.manual ? h('button', { class: 'quiet', text: '移除這家', onclick: () => { share.drafts = share.drafts.filter((x) => x !== d); FoodDB.putShare(share).then(renderInbox); } }) : null));
+    };
+    if (d.open) fill();
+    cand.append(line, body);
+    if (d.manual && !d.name) line.querySelector('b').textContent = '（還沒填店名）';
     wrap.append(cand);
   });
+  wrap.append(h('button', { class: 'add-place', text: '＋ 自己加一家店', onclick: () => {
+    const platform = FoodUtil.platformOf(share);
+    const tags = emptyTags();
+    const other = share.drafts[0];
+    tags.region = other ? [...(other.tags.region || [])] : [];
+    tags.status = ['想去'];
+    tags.source = uniq([platform && platform.name, share.ai && share.ai.creator]);
+    share.drafts.push({ manual: true, checked: true, open: true, isNew: false, aliases: [], name: '', branch: '', address: '', phone: '', eventTime: '', evidence: '', tags,
+      touched: TAG_GROUPS.map(([g]) => g) });
+    FoodDB.putShare(share).then(renderInbox);
+  } }));
   return wrap;
 }
 
@@ -613,14 +651,32 @@ function mapsUrl(p) {
 async function renderPlaces() {
   const all = await FoodDB.listPlaces();
   const q = $('#place-search').value.trim().toLowerCase();
+  // 快速篩選：狀態、類別、時段、清單裡實際有用到的，依數量排
+  const count = (g, v) => all.filter((p) => (p.tags[g] || []).includes(v)).length;
+  const quick = [];
+  for (const g of ['status', 'category', 'meal', 'list']) {
+    const vals = uniq(all.flatMap((p) => p.tags[g] || []));
+    const order = g === 'status' ? ['最愛', '想去', '去過'] : g === 'meal' ? MEALS : null;
+    vals.sort((a, b) => order ? order.indexOf(a) - order.indexOf(b) : count(g, b) - count(g, a));
+    for (const v of vals) quick.push({ g, v });
+  }
+  const qf = $('#quick-filters');
+  qf.innerHTML = '';
+  qf.hidden = all.length < 2 || quick.length < 2;
+  for (const o of quick) {
+    const on = filters.some((f) => f.g === o.g && f.v === o.v);
+    qf.append(h('button', { class: 'qchip' + (on ? ' on' : ''), 'aria-pressed': on ? 'true' : 'false', text: (o.v === '最愛' ? '♥ ' : '') + o.v, onclick: () => {
+      filters = on ? filters.filter((f) => !(f.g === o.g && f.v === o.v)) : [...filters, o];
+      renderPlaces();
+    } }));
+  }
   const af = $('#active-filters');
   af.innerHTML = '';
-  for (const f of filters) {
+  for (const f of filters.filter((x) => !quick.some((o) => o.g === x.g && o.v === x.v))) {
     af.append(h('span', { class: 'chip active tag-' + f.g }, `${TAG_LABEL[f.g]}：${f.v}`,
       h('button', { class: 'x', text: '×', 'aria-label': '移除篩選', onclick: () => { filters = filters.filter((x) => x !== f); renderPlaces(); } })));
   }
-  const list = all.filter((p) => filters.every((f) => (p.tags[f.g] || []).includes(f.v))
-    && (!q || [p.name, p.branch, p.address, ...Object.values(p.tags).flat(), ...p.sources.map((s) => s.summary)].join(' ').toLowerCase().includes(q)));
+  const list = filteredPlaces(all);
   const box = $('#places-list');
   box.innerHTML = '';
   box.append(h('p', { class: 'muted count', text: `${list.length} 個地點${filters.length || q ? `（共 ${all.length}）` : ''}` }));
@@ -688,14 +744,19 @@ function showPlace(p) {
   const c = coverOf(p);
   sheet.append(h('div', { class: 'sheet-top' },
     h('button', { class: 'sheet-close', text: '← 返回', onclick: closePlace })));
-  if (c) {
+  if (!c) {
+    sheet.append(h('div', { class: 'hero hero-ph' }, h('span', { class: 'hero-emoji', text: CAT_EMOJI[(p.tags.category || [])[0]] || '📍' }),
+      h('span', { class: 'hero-label', text: '還沒有照片，可以在下面換封面' })));
+  } else {
     sheet.append(h('div', { class: 'hero' }, h('img', { src: c.src, alt: p.name, referrerpolicy: 'no-referrer', onerror: (e) => {
       e.target.closest('.hero').replaceWith(h('div', { class: 'card warn', text: c.label === '自選' ? '這張圖讀不到，有些網站不讓別的 App 直接顯示圖片。請把圖長按存到相簿，再按下面的「從相簿選」。' : '照片讀不到，等一下再試。' }));
     } }),
       h('span', { class: 'hero-label' }, c.label, c.credit ? (c.creditUri ? h('a', { href: c.creditUri, target: '_blank', rel: 'noopener', text: '・' + c.credit }) : '・' + c.credit) : null)));
   }
   sheet.append(placeCard(p));
+  if (isFoodPlace(p)) sheet.append(menuBlock(p));
   sheet.append(coverPicker(p));
+  sheet.append(placeMore(p));
   sheet.hidden = false;
   document.body.classList.add('sheet-open');
 }
@@ -779,10 +840,11 @@ async function matchMissing(list) {
   renderPlaces();
 }
 
+// 店家頁：基本資料＋主按鈕 → 菜單 → 換封面 → 編輯／刪除
 function placeCard(p) {
   const card = h('article', { class: 'card place' });
   card.append(h('div', { class: 'place-head' },
-    h('h3', { text: p.name + (p.branch ? ' ' + p.branch : '') }),
+    h('h2', { text: p.name + (p.branch ? ' ' + p.branch : '') }),
     statusPicker(p)));
   if (p.address) card.append(h('p', { class: 'addr', text: p.address }));
   card.append(ratingBlock(p));
@@ -791,28 +853,31 @@ function placeCard(p) {
   for (const [g] of TAG_GROUPS) {
     if (g === 'status') continue;
     for (const v of p.tags[g] || []) {
-      chips.append(h('button', { class: 'chip tag-' + g, text: v, onclick: () => addFilter(g, v) }));
+      chips.append(h('button', { class: 'chip tag-' + g, text: v, title: '篩選「' + v + '」', onclick: () => { closePlace(); addFilter(g, v); } }));
     }
   }
   card.append(chips);
   const srcs = h('div', { class: 'sources' });
   for (const s of p.sources) {
     srcs.append(s.url
-      ? h('a', { href: s.url, target: '_blank', rel: 'noopener', class: 'src' }, `▶ ${s.platform}${s.creator ? ' @' + s.creator : ''}`)
+      ? h('a', { href: s.url, target: '_blank', rel: 'noopener', class: 'src' }, `▶ 看影片：${s.platform}${s.creator ? ' @' + s.creator : ''}`)
       : h('span', { class: 'src muted', text: `🖼 ${s.platform}（只有截圖）` }));
   }
   card.append(srcs);
-  if (isFoodPlace(p)) card.append(menuBlock(p));
-  const editBox = h('div', { class: 'edit-box', hidden: true });
-  const actions = h('div', { class: 'actions small' },
-    h('a', { class: 'button-like primary map-btn', href: mapsUrl(p), target: '_blank', rel: 'noopener', text: '📍 Google 地圖' }),
-    h('button', { text: '編輯', onclick: () => {
-      editBox.hidden = !editBox.hidden;
-      if (!editBox.hidden && !editBox.firstChild) editBox.append(...placeEditor(p));
-    } }),
-    confirmButton('刪除', async () => { await FoodDB.deletePlace(p.id); renderPlaces(); }));
-  card.append(actions, editBox);
+  card.append(h('a', { class: 'button-like primary map-btn wide', href: mapsUrl(p), target: '_blank', rel: 'noopener', text: '📍 在 Google 地圖開啟' }));
   return card;
+}
+
+function placeMore(p) {
+  const editBox = h('div', { class: 'edit-box', hidden: true });
+  return h('section', { class: 'place-more' },
+    h('div', { class: 'actions small' },
+      h('button', { class: 'quiet', text: '✎ 編輯店名、地址、標籤', onclick: () => {
+        editBox.hidden = !editBox.hidden;
+        if (!editBox.hidden && !editBox.firstChild) editBox.append(...placeEditor(p));
+      } }),
+      confirmButton('刪除這個地點', async () => { await FoodDB.deletePlace(p.id); closePlace(); renderPlaces(); }, 'danger quiet')),
+    editBox);
 }
 
 // ---------- Google 評分 ----------
@@ -876,7 +941,9 @@ let ginfo = null;
 
 function filteredPlaces(all) {
   const q = $('#place-search').value.trim().toLowerCase();
-  return all.filter((p) => filters.every((f) => (p.tags[f.g] || []).includes(f.v))
+  // 同一組（例如兩個類別）是「或」，不同組是「且」
+  const groups = uniq(filters.map((f) => f.g));
+  return all.filter((p) => groups.every((g) => filters.some((f) => f.g === g && (p.tags[g] || []).includes(f.v)))
     && (!q || [p.name, p.branch, p.address, ...Object.values(p.tags).flat(), ...p.sources.map((s) => s.summary)].join(' ').toLowerCase().includes(q)));
 }
 
@@ -961,7 +1028,7 @@ function menuSearchUrl(p) {
 }
 
 function menuBlock(p) {
-  const box = h('div', { class: 'menu-box' });
+  const box = h('section', { class: 'card menu-box' }, h('h2', { text: '菜單' }));
   const status = h('p', { class: 'progress', hidden: true });
   const run = async (label, fn) => {
     const s = await settings();
@@ -990,10 +1057,11 @@ function menuBlock(p) {
     input.click();
   };
   box.append(h('div', { class: 'actions small' },
-    h('a', { class: 'button-like', href: menuSearchUrl(p), target: '_blank', rel: 'noopener', text: '🔍 搜菜單' }),
-    h('button', { text: '🤖 AI 找菜單', onclick: () => run('AI 上網找菜單中…（約 10 到 30 秒）', async (s) => Object.assign(
+    h('button', { text: 'AI 上網找', onclick: () => run('AI 上網找菜單中…（約 10 到 30 秒）', async (s) => Object.assign(
       await FoodAI.findMenu(p, { key: s.key, model: s.menuModel }), { kind: 'web' })) }),
-    h('button', { text: '📷 讀菜單截圖', onclick: pick })));
+    h('button', { text: '讀菜單截圖', onclick: pick }),
+    h('a', { class: 'button-like', href: menuSearchUrl(p), target: '_blank', rel: 'noopener', text: '自己搜尋' })));
+  if (!(p.menus || []).length) box.append(h('p', { class: 'muted', text: '還沒有菜單。「AI 上網找」會搜尋網路上的菜單；在 Google 地圖截了菜單照片的話，用「讀菜單截圖」最準。' }));
   box.append(status);
 
   for (const m of p.menus || []) {
@@ -1155,6 +1223,41 @@ async function backfillPhotos() {
   if (n && !$('#view-places').hidden) renderPlaces();
 }
 
+// v0.3.1：舊地點的封面是直接取截圖上半部，常帶到字幕和按鈕；請 AI 重挑一次。
+// 你自己選過封面的（相簿、網址、「用我的截圖」）一律不動。
+async function repickCovers() {
+  const s = await settings();
+  if (!s.key || !navigator.onLine) return;
+  const places = (await FoodDB.listPlaces()).filter((p) => !p.cover && !p.ownPhotoAI && !p.coverTried);
+  if (!places.length) return;
+  const shares = await FoodDB.listShares();
+  const done = new Set();
+  let n = 0, calls = 0;
+  for (const p of places) {
+    if (done.has(p.id)) continue;
+    const src = (p.sources || []).map((x) => shares.find((sh) => sh.id === x.shareId)).find((sh) => sh && (sh.files || []).some((f) => f.blob && /^image\//.test(f.type || '')));
+    if (!src) { p.coverTried = true; await FoodDB.putPlace(p); continue; }
+    if (calls >= 8) break; // 每次開 App 最多問 8 次，省免費額度
+    const imgs = src.files.filter((f) => f.blob && /^image\//.test(f.type || ''));
+    const group = places.filter((x) => !done.has(x.id) && (x.sources || []).some((y) => y.shareId === src.id));
+    let covers;
+    try { calls++; covers = await FoodAI.pickCovers(imgs.map((f) => f.blob), group.map((x) => x.name), { key: s.key, model: s.model }); }
+    catch (err) { console.warn('重挑封面', err.message); return; }
+    for (const x of group) {
+      done.add(x.id);
+      const c = covers.find((k) => sameName([x.name, ...(x.aliases || [])], k.name)) || (group.length === 1 ? covers[0] : null);
+      if (!c) { x.coverTried = true; await FoodDB.putPlace(x); continue; }
+      const f = c.media >= 0 ? imgs[c.media] : null;
+      x.ownPhoto = f ? await FoodPhotos.coverFrom(f, c.box) : null;
+      x.ownPhotoAI = true;
+      photoUrls.delete(x.id);
+      await FoodDB.putPlace(x);
+      n++;
+    }
+  }
+  if (n && !$('#view-places').hidden && !openPlaceId) renderPlaces();
+}
+
 // ---------- 我的清單（Google 地圖） ----------
 async function loadLists() { MY_LISTS = await FoodDB.getSetting('myLists', []); }
 
@@ -1244,6 +1347,14 @@ let deferredPrompt = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; $('#install-btn').hidden = false; });
 
 // ---------- 啟動 ----------
+// 自訂樣式的選檔按鈕：顯示選了什麼
+document.addEventListener('change', (e) => {
+  const i = e.target;
+  if (!(i instanceof HTMLInputElement) || i.type !== 'file') return;
+  const span = i.parentElement && i.parentElement.querySelector('.file-name');
+  if (span) span.textContent = i.files.length ? (i.files.length === 1 ? i.files[0].name : `已選 ${i.files.length} 個檔案`) : '';
+});
+
 async function init() {
   $('#ver').textContent = 'v' + APP_VERSION;
   $('#changelog').append(...CHANGELOG.map(([v, d, t]) => h('p', {}, h('b', { text: `v${v}（${d}）` }), '：' + t)));
@@ -1284,6 +1395,7 @@ async function init() {
   for (const s of await FoodDB.listShares()) {
     let changed = false;
     for (const d of s.drafts || []) {
+      if (!d.tags) continue;
       const cat = d.tags.category || [];
       const old = cat.filter((c) => OLD_FOOD_CATEGORIES.includes(c));
       if (old.length) {
@@ -1295,7 +1407,7 @@ async function init() {
     if (changed) await FoodDB.putShare(s);
   }
   // v0.3.0：已存的地點從原本分享的截圖補封面（沒有 AI 標的位置，就取截圖上半部）
-  backfillPhotos();
+  backfillPhotos().then(repickCovers).catch((e) => console.warn('封面', e));
   // v0.1 留下的舊紀錄沒有狀態，當成新的
   for (const s of await FoodDB.listShares()) {
     if (!s.status) { s.status = 'new'; s.updatedAt = s.receivedAt; await FoodDB.putShare(s); }
