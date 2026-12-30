@@ -689,7 +689,9 @@ function showPlace(p) {
   sheet.append(h('div', { class: 'sheet-top' },
     h('button', { class: 'sheet-close', text: '← 返回', onclick: closePlace })));
   if (c) {
-    sheet.append(h('div', { class: 'hero' }, h('img', { src: c.src, alt: p.name, referrerpolicy: 'no-referrer' }),
+    sheet.append(h('div', { class: 'hero' }, h('img', { src: c.src, alt: p.name, referrerpolicy: 'no-referrer', onerror: (e) => {
+      e.target.closest('.hero').replaceWith(h('div', { class: 'card warn', text: c.label === '自選' ? '這張圖讀不到，有些網站不讓別的 App 直接顯示圖片。請把圖長按存到相簿，再按下面的「從相簿選」。' : '照片讀不到，等一下再試。' }));
+    } }),
       h('span', { class: 'hero-label' }, c.label, c.credit ? (c.creditUri ? h('a', { href: c.creditUri, target: '_blank', rel: 'noopener', text: '・' + c.credit }) : '・' + c.credit) : null)));
   }
   sheet.append(placeCard(p));
