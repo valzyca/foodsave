@@ -1,9 +1,10 @@
 // 吃喝玩樂地圖 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.2.7';
+const APP_VERSION = '0.2.8';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.2.8', '2026-12-30', 'AI 分析完之後也能「＋ 補截圖或錄影」，補上後會連同原本的內容自動重新分析；重新分析時你在卡片上改過的店名、地址、標籤和勾選都會保留，新找到的店加在後面。收件匣卡片也會顯示目前有幾張截圖。'],
   ['0.2.7', '2026-12-28', '吃的喝的統一歸「美食」（原本的甜點、咖啡、飲料、酒吧改記在品項，舊資料自動轉換）。新增「清單」分類：在設定頁選 Google Takeout 匯出檔，就能把你在 Google 地圖建的清單名稱匯進來（也可以手動加），AI 分析時會從這些清單建議歸類，確認卡和編輯標籤時點一下切換。'],
   ['0.2.6', '2026-12-28', '新增 Google 評分和 App 內地圖：每個地點可按「⭐ Google 評分」查星等和評論數，同時對到 Google 地圖上的正確店家，之後「📍 Google 地圖」會直接開到那一家。新增「地圖」分頁，把定位過的地點標在 Google 地圖上，可沿用地點頁的篩選。設定頁新增 Google 地圖金鑰（先用 Demo Key）。依 Google 規定，評分不存檔、每次開 App 按了才查，位置 30 天後重查。'],
   ['0.2.5', '2026-12-28', 'App 改名「吃喝玩樂地圖」。AI 除了吃喝，也會找出景點、親子、玩樂體驗、展覽、溫泉等地點，類別多了親子、玩樂體驗、展覽、溫泉；非餐飲地點的「品項」改記玩法或亮點，也不會出現菜單按鈕。網址和已存的資料都不變。'],
@@ -163,7 +164,7 @@ function tagEditor(tags, onChange, { groups = TAG_GROUPS.filter(([g]) => g !== '
           row.append(h('button', { class: 'chip tag-' + g + (on ? '' : ' off'), 'aria-pressed': on ? 'true' : 'false', text: m, onclick: () => {
             const cur = tags[g] || [];
             tags[g] = options.filter((x) => (x === m ? !on : cur.includes(x)));
-            onChange(); draw();
+            onChange(g); draw();
           } }));
         }
         box.append(row);
@@ -171,7 +172,7 @@ function tagEditor(tags, onChange, { groups = TAG_GROUPS.filter(([g]) => g !== '
       }
       for (const v of tags[g] || []) {
         row.append(h('span', { class: 'chip tag-' + g }, v,
-          h('button', { class: 'x', 'aria-label': '刪除 ' + v, text: '×', onclick: () => { tags[g] = tags[g].filter((x) => x !== v); onChange(); draw(); } })));
+          h('button', { class: 'x', 'aria-label': '刪除 ' + v, text: '×', onclick: () => { tags[g] = tags[g].filter((x) => x !== v); onChange(g); draw(); } })));
       }
       box.append(row);
     }
@@ -183,7 +184,7 @@ function tagEditor(tags, onChange, { groups = TAG_GROUPS.filter(([g]) => g !== '
       if (!v) return;
       tags[sel.value] = uniq([...(tags[sel.value] || []), ...v.split(/[,，、\s]+/)]);
       input.value = '';
-      onChange(); draw();
+      onChange(sel.value); draw();
     };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
     box.append(h('div', { class: 'tag-add' }, sel, input, h('button', { text: '加', onclick: add })));
@@ -250,7 +251,7 @@ async function analyzeShare(id, { force } = {}) {
       onStatus: (t) => { progress.set(id, t); const el = $(`[data-share="${id}"] .progress`); if (el) el.textContent = t; },
     });
     share.ai = out;
-    share.drafts = out.places.map((p) => draftFromAI(p, share));
+    share.drafts = mergeDrafts(share.drafts || [], out.places.map((p) => draftFromAI(p, share)));
     share.status = 'review';
     // 錄影分析完就不留檔案（只記資訊），截圖保留
     for (const f of share.files || []) {
@@ -264,6 +265,32 @@ async function analyzeShare(id, { force } = {}) {
   share.updatedAt = new Date().toISOString();
   await FoodDB.putShare(share);
   if (force) renderInbox();
+}
+
+// 重新分析時保留使用者在卡片上改過的內容：同一家店用舊的（補上新標籤），舊的沒再出現也留著
+function mergeDrafts(oldDrafts, newDrafts) {
+  if (!oldDrafts.length) return newDrafts;
+  const result = [];
+  const used = new Set();
+  for (const nd of newDrafts) {
+    const od = oldDrafts.find((o, i) => !used.has(i) && normName(o.name) && normName(o.name) === normName(nd.name));
+    if (od) {
+      used.add(oldDrafts.indexOf(od));
+      for (const [g] of TAG_GROUPS) {
+        // 使用者刪掉的標籤不要又跑回來：只補新的群組內容到原本是空的群組
+        if (!(od.touched || []).includes(g) && !(od.tags[g] || []).length && (nd.tags[g] || []).length) od.tags[g] = nd.tags[g];
+      }
+      if (!od.address && nd.address) od.address = nd.address;
+      if (!od.branch && nd.branch) od.branch = nd.branch;
+      if (!od.eventTime && nd.eventTime) od.eventTime = nd.eventTime;
+      result.push(od);
+    } else {
+      nd.isNew = true;
+      result.push(nd);
+    }
+  }
+  oldDrafts.forEach((o, i) => { if (!used.has(i)) result.push(o); });
+  return result;
 }
 
 async function confirmShare(share) {
@@ -355,6 +382,7 @@ function shareCard(share, compact) {
   card.append(h('div', { class: 'share-head' },
     h('span', { class: 'badge p-' + (platform ? platform.key : 'image'), text: platform ? platform.name : '截圖／錄影' }),
     h('span', { class: 'state', text: STATUS_TEXT[share.status] || share.status }),
+    (share.files || []).length ? h('span', { class: 'muted', text: `🖼 ${(share.files || []).length}` }) : null,
     h('time', { class: 'muted', text: fmtTime(share.receivedAt) })));
 
   if (compact) {
@@ -397,7 +425,10 @@ function shareCard(share, compact) {
 
   if (share.status === 'review') {
     actions.append(h('button', { class: 'primary', text: '存入勾選的店', onclick: () => confirmShare(share) }));
+    actions.append(h('button', { text: '＋ 補截圖或錄影', onclick: () => pickMediaFor(share) }));
     actions.append(h('button', { text: '重新分析', onclick: () => analyzeShare(share.id, { force: true }) }));
+  } else if (share.status === 'error' || share.status === 'new') {
+    actions.append(h('button', { text: '＋ 補截圖或錄影', onclick: () => pickMediaFor(share) }));
   }
   if (share.status !== 'analyzing') {
     actions.append(h('button', { text: '略過', onclick: async () => { share.status = 'skipped'; await FoodDB.putShare(share); renderInbox(); } }));
@@ -477,13 +508,14 @@ function reviewBlock(share) {
     };
     cand.append(h('label', { class: 'cand-head' }, cb, h('span', { text: '存這家' }),
       d.confidence != null && d.confidence < 0.7 ? h('span', { class: 'low', text: '不太確定' }) : null,
+      d.isNew ? h('span', { class: 'new-badge', text: '新找到' }) : null,
       h('a', { class: 'button-like map-btn', href: mapsUrl(d), target: '_blank', rel: 'noopener', text: '📍 Google 地圖',
         onclick: (e) => { e.currentTarget.href = mapsUrl(d); } })));
     cand.append(h('div', { class: 'grid2' }, field('name', '店名'), field('branch', '分店')));
     cand.append(field('address', '地址'));
     if (d.eventTime) cand.append(h('div', { class: 'event' }, h('b', { text: '限時出現：' }), field('eventTime', '日期時段')));
     if (d.evidence) cand.append(h('p', { class: 'muted', text: '依據：' + d.evidence }));
-    cand.append(tagEditor(d.tags, save));
+    cand.append(tagEditor(d.tags, (g) => { if (g) d.touched = uniq([...(d.touched || []), g]); save(); }));
     wrap.append(cand);
   });
   return wrap;
@@ -498,7 +530,9 @@ function pickMediaFor(share) {
     share.status = 'new';
     share.updatedAt = new Date().toISOString();
     await FoodDB.putShare(share);
-    processQueue();
+    flash(`已補上 ${files.length} 個檔案，重新分析中。你改過的內容會保留。`);
+    const s = await settings();
+    if (s.key && !s.auto) analyzeShare(share.id, { force: true }); else processQueue();
   });
   input.click();
 }
