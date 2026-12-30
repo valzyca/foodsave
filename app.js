@@ -1,9 +1,10 @@
 // 吃喝玩樂地圖 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.2.8';
+const APP_VERSION = '0.2.9';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.2.9', '2026-12-30', '已存入的地點可以按「編輯」直接改店名、分店、地址、限時出現時間和標籤；改了店名或地址會重設 Google 對應，請重按「⭐ Google 評分」選一次。收件匣「最近處理過的」也能「＋ 補截圖重新分析」：已存過的店標「已存過」、預設不勾，勾了只會更新那一筆，不會多一筆重複；新找到的店確認後才存入。改過店名後，用原本的店名再存進來也會認得是同一家。'],
   ['0.2.8', '2026-12-30', 'AI 分析完之後也能「＋ 補截圖或錄影」，補上後會連同原本的內容自動重新分析；重新分析時你在卡片上改過的店名、地址、標籤和勾選都會保留，新找到的店加在後面。收件匣卡片也會顯示目前有幾張截圖。'],
   ['0.2.7', '2026-12-28', '吃的喝的統一歸「美食」（原本的甜點、咖啡、飲料、酒吧改記在品項，舊資料自動轉換）。新增「清單」分類：在設定頁選 Google Takeout 匯出檔，就能把你在 Google 地圖建的清單名稱匯進來（也可以手動加），AI 分析時會從這些清單建議歸類，確認卡和編輯標籤時點一下切換。'],
   ['0.2.6', '2026-12-28', '新增 Google 評分和 App 內地圖：每個地點可按「⭐ Google 評分」查星等和評論數，同時對到 Google 地圖上的正確店家，之後「📍 Google 地圖」會直接開到那一家。新增「地圖」分頁，把定位過的地點標在 Google 地圖上，可沿用地點頁的篩選。設定頁新增 Google 地圖金鑰（先用 Demo Key）。依 Google 規定，評分不存檔、每次開 App 按了才查，位置 30 天後重查。'],
@@ -142,6 +143,7 @@ function draftFromAI(p, share) {
   tags.source = uniq([platform && platform.name, share.ai && share.ai.creator]);
   return {
     checked: (p.confidence == null ? 1 : p.confidence) >= 0.5,
+    aliases: uniq([p.name]),
     name: p.name || '', branch: p.branch || '', address: p.address || '', phone: p.phone || '',
     eventTime: p.eventTime || '', evidence: p.evidence || '', confidence: p.confidence,
     tags,
@@ -270,10 +272,11 @@ async function analyzeShare(id, { force } = {}) {
 // 重新分析時保留使用者在卡片上改過的內容：同一家店用舊的（補上新標籤），舊的沒再出現也留著
 function mergeDrafts(oldDrafts, newDrafts) {
   if (!oldDrafts.length) return newDrafts;
+  oldDrafts.forEach((o) => { o.isNew = false; });
   const result = [];
   const used = new Set();
   for (const nd of newDrafts) {
-    const od = oldDrafts.find((o, i) => !used.has(i) && normName(o.name) && normName(o.name) === normName(nd.name));
+    const od = oldDrafts.find((o, i) => !used.has(i) && sameName([o.name, ...(o.aliases || [])], nd.name));
     if (od) {
       used.add(oldDrafts.indexOf(od));
       for (const [g] of TAG_GROUPS) {
@@ -283,6 +286,7 @@ function mergeDrafts(oldDrafts, newDrafts) {
       if (!od.address && nd.address) od.address = nd.address;
       if (!od.branch && nd.branch) od.branch = nd.branch;
       if (!od.eventTime && nd.eventTime) od.eventTime = nd.eventTime;
+      od.aliases = uniq([...(od.aliases || []), ...(nd.aliases || [])]);
       result.push(od);
     } else {
       nd.isNew = true;
@@ -300,10 +304,12 @@ async function confirmShare(share) {
   const ids = [];
   for (const d of chosen) {
     const p = await upsertPlace(places, d, share);
+    d.savedId = p.id;
     ids.push(p.id);
   }
   share.status = 'done';
-  share.savedPlaceIds = ids;
+  share.savedPlaceIds = uniq([...(share.reopened ? share.savedPlaceIds || [] : []), ...ids]);
+  share.reopened = false;
   share.updatedAt = new Date().toISOString();
   await FoodDB.putShare(share);
   flash(`已存 ${chosen.length} 家，到「地點」可以看到。`);
@@ -311,6 +317,7 @@ async function confirmShare(share) {
 }
 
 function normName(s) { return String(s || '').replace(/[\s()（）［］\[\]・·]/g, '').toLowerCase(); }
+function sameName(names, name) { const n = normName(name); return !!n && names.some((x) => normName(x) === n); }
 
 async function upsertPlace(places, d, share) {
   const platform = FoodUtil.platformOf(share);
@@ -324,7 +331,8 @@ async function upsertPlace(places, d, share) {
     savedAt: new Date().toISOString(),
   };
   const district = (d.tags.region || [])[2] || '';
-  const found = places.find((p) => normName(p.name) === normName(d.name)
+  const byId = d.alreadySaved ? places.find((p) => p.id === d.alreadySaved) : null;
+  const found = byId || places.find((p) => sameName([p.name, ...(p.aliases || [])], d.name)
     && (!p.branch || !d.branch || normName(p.branch) === normName(d.branch))
     && (!district || !(p.tags.region || [])[2] || (p.tags.region || [])[2] === district));
   const now = new Date().toISOString();
@@ -333,6 +341,8 @@ async function upsertPlace(places, d, share) {
     if (!found.address && d.address) found.address = d.address;
     if (!found.branch && d.branch) found.branch = d.branch;
     if (d.eventTime) found.eventTime = d.eventTime;
+    if (byId) { found.name = d.name.trim() || found.name; found.branch = d.branch.trim(); found.address = d.address.trim(); }
+    found.aliases = uniq([...(found.aliases || []), ...(d.aliases || []), d.name]);
     if (!found.sources.some((s) => s.shareId === share.id)) found.sources.push(source);
     found.updatedAt = now;
     await FoodDB.putPlace(found);
@@ -341,6 +351,7 @@ async function upsertPlace(places, d, share) {
   const p = {
     id: FoodDB.newId(), name: d.name.trim(), branch: d.branch.trim(), address: d.address.trim(), phone: d.phone || '',
     eventTime: d.eventTime || '', tags: JSON.parse(JSON.stringify(d.tags)), note: '', sources: [source], createdAt: now, updatedAt: now,
+    aliases: uniq([d.name, ...(d.aliases || [])]),
   };
   if (!p.tags.status.length) p.tags.status = ['想去'];
   places.push(p);
@@ -403,6 +414,7 @@ function shareCard(share, compact) {
   const actions = h('div', { class: 'actions small' });
   if (compact) {
     if (share.status === 'done') card.append(h('p', { class: 'muted', text: `存了 ${(share.savedPlaceIds || []).length} 家。${share.ai && share.ai.summary ? share.ai.summary : ''}` }));
+    actions.append(h('button', { text: '＋ 補截圖重新分析', onclick: () => pickMediaFor(share) }));
     actions.append(confirmButton('刪除', async () => { await FoodDB.deleteShare(share.id); renderInbox(); }));
     card.append(actions);
     return card;
@@ -509,6 +521,7 @@ function reviewBlock(share) {
     cand.append(h('label', { class: 'cand-head' }, cb, h('span', { text: '存這家' }),
       d.confidence != null && d.confidence < 0.7 ? h('span', { class: 'low', text: '不太確定' }) : null,
       d.isNew ? h('span', { class: 'new-badge', text: '新找到' }) : null,
+      d.alreadySaved ? h('span', { class: 'saved-badge', text: '已存過（勾了會更新那一筆）' }) : null,
       h('a', { class: 'button-like map-btn', href: mapsUrl(d), target: '_blank', rel: 'noopener', text: '📍 Google 地圖',
         onclick: (e) => { e.currentTarget.href = mapsUrl(d); } })));
     cand.append(h('div', { class: 'grid2' }, field('name', '店名'), field('branch', '分店')));
@@ -527,6 +540,7 @@ function pickMediaFor(share) {
     const files = [...input.files];
     if (!files.length) return;
     share.files = (share.files || []).concat(files.map((f) => ({ field: 'manual', name: f.name, type: f.type, size: f.size, blob: f })));
+    if (share.status === 'done' || share.status === 'skipped') await reopenShare(share);
     share.status = 'new';
     share.updatedAt = new Date().toISOString();
     await FoodDB.putShare(share);
@@ -535,6 +549,25 @@ function pickMediaFor(share) {
     if (s.key && !s.auto) analyzeShare(share.id, { force: true }); else processQueue();
   });
   input.click();
+}
+
+// 已處理過的影片再補截圖：已存的店改用地點現在的資料，標「已存過」、預設不勾
+async function reopenShare(share) {
+  const places = await FoodDB.listPlaces();
+  for (const d of share.drafts || []) {
+    const p = d.savedId && places.find((x) => x.id === d.savedId);
+    if (p) {
+      Object.assign(d, {
+        name: p.name, branch: p.branch || '', address: p.address || '', eventTime: p.eventTime || '',
+        tags: JSON.parse(JSON.stringify(p.tags)), alreadySaved: p.id, checked: false, isNew: false,
+        aliases: uniq([...(d.aliases || []), ...(p.aliases || []), p.name]),
+        touched: TAG_GROUPS.map(([g]) => g),
+      });
+    } else if (d.savedId) {
+      d.savedId = null; // 那一筆已經刪掉了
+    }
+  }
+  share.reopened = true;
 }
 
 async function saveManual() {
@@ -606,12 +639,9 @@ function placeCard(p) {
   const editBox = h('div', { class: 'edit-box', hidden: true });
   const actions = h('div', { class: 'actions small' },
     h('a', { class: 'button-like primary map-btn', href: mapsUrl(p), target: '_blank', rel: 'noopener', text: '📍 Google 地圖' }),
-    h('button', { text: '編輯標籤', onclick: () => {
+    h('button', { text: '編輯', onclick: () => {
       editBox.hidden = !editBox.hidden;
-      if (!editBox.hidden && !editBox.firstChild) {
-        editBox.append(tagEditor(p.tags, async () => { p.updatedAt = new Date().toISOString(); await FoodDB.putPlace(p); }));
-        editBox.append(h('button', { text: '完成', onclick: () => renderPlaces() }));
-      }
+      if (!editBox.hidden && !editBox.firstChild) editBox.append(...placeEditor(p));
     } }),
     confirmButton('刪除', async () => { await FoodDB.deletePlace(p.id); renderPlaces(); }));
   card.append(actions, editBox);
@@ -821,6 +851,33 @@ function menuBlock(p) {
     box.append(det);
   }
   return box;
+}
+
+// 已存地點的編輯：店名、分店、地址、限時時間、標籤
+function placeEditor(p) {
+  const save = async () => { p.updatedAt = new Date().toISOString(); await FoodDB.putPlace(p); };
+  const field = (key, ph, resetsGoogle) => {
+    const i = h('input', { value: p[key] || '', placeholder: ph });
+    i.addEventListener('change', async () => {
+      const v = i.value.trim();
+      if (v === (p[key] || '')) return;
+      if (key === 'name' && p.name) p.aliases = uniq([...(p.aliases || []), p.name]);
+      p[key] = v;
+      if (resetsGoogle && p.google) {
+        delete p.google;
+        flash('店名或地址改了，Google 對應已重設，請重按「⭐ Google 評分」選一次。', 5000);
+      }
+      await save();
+    });
+    return h('label', { class: 'field' }, ph, i);
+  };
+  return [
+    h('div', { class: 'grid2' }, field('name', '店名', true), field('branch', '分店', true)),
+    field('address', '地址', true),
+    field('eventTime', '限時出現（餐車、市集才需要）', false),
+    tagEditor(p.tags, () => save()),
+    h('button', { class: 'primary', text: '完成', onclick: () => renderPlaces() }),
+  ];
 }
 
 function statusPicker(p) {
