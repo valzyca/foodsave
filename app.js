@@ -1,9 +1,10 @@
 // 吃喝玩樂地圖 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.3.1';
+const APP_VERSION = '0.3.2';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.3.2', '2027-01-01', '修正：在收件匣按「從相簿補截圖或錄影」（或補這支影片的截圖、換封面、讀菜單截圖）選好照片後，有時什麼都沒發生、也沒開始分析。現在選完會先顯示「收到幾個檔案」，存檔失敗也會說原因。'],
   ['0.3.1', '2026-12-30', '版面整理：收件匣每家店收成一行，點開才編輯；看板上方加一排快速篩選；店家頁的菜單收成一區，編輯和刪除移到最下面，沒照片也有頂圖；確認卡可以「＋ 自己加一家店」（AI 沒認出來的），補截圖按鈕移到截圖旁並改名「＋ 補這支影片的截圖」；AI 會幫舊地點重挑乾淨的封面（不動你自選的）；字放大一點、選檔按鈕改中文、設定頁的申請步驟收起來。'],
   ['0.3.0', '2026-12-30', '「地點」改成圖片看板：一家一張照片，點進去才看標籤、菜單、評分和編輯。封面先用 Google 地圖上那家店的照片（店家自己上傳的優先），找不到才用你分享的截圖或錄影，AI 會自動裁出食物或店面、避開文字和介面。每家店可以「換封面」：一鍵開 Google 圖片或 Pinterest 搜尋這家店，挑好的圖存到相簿再選，或貼上圖片網址。'],
   ['0.2.9', '2026-12-30', '已存入的地點可以按「編輯」直接改店名、分店、地址、限時出現時間和標籤；改了店名或地址會重設 Google 對應，請重按「⭐ Google 評分」選一次。收件匣「最近處理過的」也能「＋ 補截圖重新分析」：已存過的店標「已存過」、預設不勾，勾了只會更新那一筆，不會多一筆重複；新找到的店確認後才存入。改過店名後，用原本的店名再存進來也會認得是同一家。'],
@@ -588,11 +589,26 @@ function reviewBlock(share) {
   return wrap;
 }
 
-function pickMediaFor(share) {
-  const input = h('input', { type: 'file', accept: 'image/*,video/*', multiple: true });
+// 選檔：input 一定要掛在頁面上。沒掛上去的話，Android 開相簿的這段時間
+// Chrome 可能把它回收，選完照片就什麼都沒發生（v0.3.1 的問題）。
+function pickFiles(accept, multiple, onFiles) {
+  const input = h('input', { type: 'file', accept, class: 'picker-hidden' });
+  input.multiple = !!multiple;
+  document.body.append(input);
   input.addEventListener('change', async () => {
     const files = [...input.files];
+    input.remove();
     if (!files.length) return;
+    try { await onFiles(files); } catch (err) { console.error(err); flash('✗ 加入檔案失敗：' + ((err && err.message) || err), 6000); }
+  }, { once: true });
+  input.addEventListener('cancel', () => input.remove(), { once: true });
+  input.click();
+}
+
+function pickMediaFor(share) {
+  pickFiles('image/*,video/*', true, async (files) => {
+    flash(`收到 ${files.length} 個檔案，存檔中…`);
+    share = (await FoodDB.getShare(share.id)) || share;
     share.files = (share.files || []).concat(files.map((f) => ({ field: 'manual', name: f.name, type: f.type, size: f.size, blob: f })));
     if (share.status === 'done' || share.status === 'skipped') await reopenShare(share);
     share.status = 'new';
@@ -600,9 +616,9 @@ function pickMediaFor(share) {
     await FoodDB.putShare(share);
     flash(`已補上 ${files.length} 個檔案，重新分析中。你改過的內容會保留。`);
     const s = await settings();
+    renderInbox();
     if (s.key && !s.auto) analyzeShare(share.id, { force: true }); else processQueue();
   });
-  input.click();
 }
 
 // 已處理過的影片再補截圖：已存的店改用地點現在的資料，標「已存過」、預設不勾
@@ -772,14 +788,11 @@ function coverPicker(p) {
   const q = [p.name, p.branch, (p.tags.region || []).slice(1).join('')].filter(Boolean).join(' ');
   const save = async (cover, msg) => { p.cover = cover; p.updatedAt = new Date().toISOString(); await FoodDB.putPlace(p); photoUrls.delete(p.id + ':c'); flash(msg); renderPlaces(); };
   const fromGallery = () => {
-    const input = h('input', { type: 'file', accept: 'image/*' });
-    input.addEventListener('change', async () => {
-      const f = input.files[0];
-      if (!f) return;
+    pickFiles('image/*', false, async ([f]) => {
       const blob = await FoodPhotos.coverFrom({ blob: f, type: f.type }, [0, 0, 1000, 1000]);
-      save({ kind: 'blob', blob }, '已換封面。');
+      if (!blob) throw new Error('這張圖讀不到，換一張試試');
+      await save({ kind: 'blob', blob }, '已換封面。');
     });
-    input.click();
   };
   const fromUrl = () => {
     const wrap = h('div', { class: 'url-row' });
@@ -1048,13 +1061,8 @@ function menuBlock(p) {
     }
   };
   const pick = () => {
-    const input = h('input', { type: 'file', accept: 'image/*', multiple: true });
-    input.addEventListener('change', () => {
-      const files = [...input.files];
-      if (files.length) run('AI 讀菜單截圖中…', async (s) => Object.assign(
-        await FoodAI.readMenuImages(files, p, { key: s.key, model: s.model }), { kind: 'screenshot', sources: [] }));
-    });
-    input.click();
+    pickFiles('image/*', true, (files) => run('AI 讀菜單截圖中…', async (s) => Object.assign(
+      await FoodAI.readMenuImages(files, p, { key: s.key, model: s.model }), { kind: 'screenshot', sources: [] })));
   };
   box.append(h('div', { class: 'actions small' },
     h('button', { text: 'AI 上網找', onclick: () => run('AI 上網找菜單中…（約 10 到 30 秒）', async (s) => Object.assign(

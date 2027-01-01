@@ -252,3 +252,5 @@ button.danger.quiet { color: #b3261e; }
 
 .add-place { width: 100%; margin-top: 10px; border: 1px dashed #d9c9bd; background: #fffaf6; font-weight: 600; padding: 12px; }
 .add-media { margin: 8px 0 4px; font-size: 14px; }
+
+.picker-hidden { position: fixed; left: -9999px; width: 1px; height: 1px; opacity: 0; }
