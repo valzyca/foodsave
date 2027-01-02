@@ -312,6 +312,27 @@
     return out;
   }
 
+  // 從 Google 地圖清單匯入的店：只有店名（可能有地址、備註），請 AI 補標籤
+  async function tagPlaces(items, { key, model }) {
+    if (!key) throw new Error('還沒輸入 Gemini 金鑰，請到「設定」貼上。');
+    const props = SCHEMA.properties.places.items.properties;
+    const schema = { type: 'OBJECT', properties: { places: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
+      i: { type: 'INTEGER', description: '對應輸入的編號' },
+      country: props.country, city: props.city, district: props.district, category: props.category,
+      items: props.items, meals: props.meals, scenes: props.scenes, price: props.price,
+      sure: { type: 'BOOLEAN', description: '知道這是哪個地點才填 true；不認得就 false，其他欄位留空' },
+    }, required: ['i', 'sure'] } } }, required: ['places'] };
+    const lines = items.map((x, i) => `#${i} ${x.name}${x.address ? '｜地址：' + x.address : ''}${x.list ? '｜清單：' + x.list : ''}${x.note ? '｜備註：' + x.note : ''}`);
+    const text = `下面是使用者存在 Google 地圖清單裡的地點。請依你知道的資訊替每個地點補上地區、類別、品項（餐飲寫招牌品項，其他地點寫玩法或亮點）、適合時段、情境、價位。
+吃的喝的（餐廳、小吃、甜點、咖啡、飲料、酒吧）一律是「美食」。不認得或不確定的地點 sure=false、其他留空，不要猜。清單名稱可以當地區或類別的線索（例如「日本想去的地點」多半在日本）。全部用繁體中文。
+${lines.join('\n')}`;
+    const { text: out } = await callModel(key, model, {
+      contents: [{ role: 'user', parts: [{ text }] }],
+      generationConfig: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.1 },
+    });
+    return JSON.parse(out).places || [];
+  }
+
   // 舊地點重挑封面：給截圖和店名，請 AI 標出每家最適合當封面的位置
   async function pickCovers(blobs, names, { key, model }) {
     if (!key) throw new Error('還沒輸入 Gemini 金鑰，請到「設定」貼上。');
@@ -338,5 +359,5 @@ box 是 [ymin, xmin, ymax, xmax]，0 到 1000。找不到乾淨又跟這個地�
     return true;
   }
 
-  root.FoodAI = { analyze, pickCovers, testKey, findMenu, readMenuImages, youtubeWatchUrl, CATEGORIES, PRICES, MEALS };
+  root.FoodAI = { analyze, pickCovers, tagPlaces, testKey, findMenu, readMenuImages, youtubeWatchUrl, CATEGORIES, PRICES, MEALS };
 })(window);

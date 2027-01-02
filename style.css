@@ -259,3 +259,5 @@ button.danger.quiet { color: #b3261e; }
 .kw-results { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .kw-cand { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 1px; padding: 10px 12px; }
 .kw-cand span { font-size: 14px; color: var(--muted); }
+
+.note { white-space: pre-wrap; font-size: 15px; background: #fffaf0; border-radius: 8px; padding: 6px 10px; margin: 6px 0; }

@@ -1,9 +1,10 @@
 // 吃喝玩樂地圖 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.3.6';
+const APP_VERSION = '0.3.7';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.3.7', '2027-01-02', '可以把 Google 地圖清單（例如「我的最愛」）裡的店匯進 App：設定 →「我的清單」選 Takeout 檔，勾「清單裡的店也一起匯入」。每家店會帶清單標籤、Google 地圖連結和你的備註，「我的最愛」裡的店狀態標成「最愛」。已存過的同名店不會重複，只補清單標籤。AI 會在背景補地區、類別、品項；有 Google 地圖金鑰的話也會對到那家店，之後就有店家照片和評分。'],
   ['0.3.6', '2027-01-02', '備份可以直接存到 Google 雲端硬碟：在「設定 → 備份」貼上 Google 登入用的用戶端 ID 後，按「備份到雲端硬碟」就會上傳到「吃喝玩樂地圖備份」資料夾，也能從雲端硬碟選一個備份還原。超過 7 天沒備份，開 App 時會提醒，按一下就備份。'],
   ['0.3.5', '2027-01-02', '備份檔現在包含截圖、封面照（包括你自選的）和菜單，換手機匯入後照片都會回來。錄影分析完就不留在手機，所以備份裡沒有錄影。之前的備份檔一樣可以匯入。'],
   ['0.3.4', '2027-01-02', '收件匣新增「🔍 用關鍵字找店」：只有網址、沒截圖的影片，打店名（可加地區）就能配對。有 Google 地圖金鑰時會列出最多 3 家讓你點選，選好後 AI 依店名補類別和品項，變成一般的確認卡；沒金鑰就只用關鍵字讓 AI 整理。'],
@@ -751,6 +752,8 @@ async function renderPlaces() {
   box.innerHTML = '';
   box.append(h('p', { class: 'muted count', text: `${list.length} 個地點${filters.length || q ? `（共 ${all.length}）` : ''}` }));
   if (!all.length) box.append(h('div', { class: 'card empty', text: '還沒有地點。分享影片進來、在收件匣確認後就會出現在這裡。' }));
+  const pending = all.filter((p) => p.needsTags).length;
+  if (pending) box.append(h('p', { class: 'muted', text: `${pending} 家從 Google 地圖清單匯入的店，AI 正在背景補標籤（每次開 App 補一些）。` }));
   const grid = h('div', { class: 'board' });
   for (const p of list) grid.append(placeTile(p));
   box.append(grid);
@@ -916,6 +919,8 @@ function placeCard(p) {
   if (p.address) card.append(h('p', { class: 'addr', text: p.address }));
   card.append(ratingBlock(p));
   if (p.eventTime) card.append(h('p', { class: 'event', text: '限時出現：' + p.eventTime }));
+  if (p.note) card.append(h('p', { class: 'note', text: '📝 ' + p.note }));
+  if (p.needsTags) card.append(h('p', { class: 'muted', text: 'AI 還在補地區、類別、品項…' }));
   const chips = h('div', { class: 'chips' });
   for (const [g] of TAG_GROUPS) {
     if (g === 'status') continue;
@@ -1434,6 +1439,100 @@ async function repickCovers() {
   if (n && !$('#view-places').hidden && !openPlaceId) renderPlaces();
 }
 
+// ---------- 匯入 Google 地圖清單裡的店 ----------
+const FAVORITE_LIST = /^(我的最愛|最愛|favou?rites?|お気に入り)$/i;
+
+async function importListPlaces(lists) {
+  const places = await FoodDB.listPlaces();
+  const now = new Date().toISOString();
+  let added = 0, updated = 0, skipped = 0;
+  for (const { list, places: rows } of lists) {
+    for (const r of rows) {
+      const found = places.find((p) => sameName([p.name, ...(p.aliases || [])], r.title) || (r.url && p.google && p.google.mapsUri === r.url));
+      if (found) {
+        found.tags.list = uniq([...(found.tags.list || []), list]);
+        if (FAVORITE_LIST.test(list)) found.tags.status = ['最愛'];
+        if (r.note && !(found.note || '').includes(r.note)) found.note = [found.note, r.note].filter(Boolean).join('\n');
+        if (!found.google && r.url) found.google = { mapsUri: r.url };
+        found.updatedAt = now;
+        await FoodDB.putPlace(found);
+        updated++;
+        continue;
+      }
+      const tags = emptyTags();
+      tags.list = [list];
+      tags.status = [FAVORITE_LIST.test(list) ? '最愛' : '想去'];
+      tags.source = ['Google 地圖清單'];
+      const p = {
+        id: FoodDB.newId(), name: r.title, branch: '', address: '', aliases: [r.title], tags,
+        note: [r.note, r.comment].filter(Boolean).join('\n'),
+        sources: [{ platform: 'Google 地圖清單', url: r.url || '', summary: '從「' + list + '」匯入', savedAt: now }],
+        google: r.url ? { mapsUri: r.url } : undefined,
+        needsTags: true, createdAt: now, updatedAt: now,
+      };
+      places.push(p);
+      await FoodDB.putPlace(p);
+      added++;
+    }
+  }
+  return { added, updated, skipped };
+}
+
+// 背景補標籤：先對到 Google 地圖（拿地址、之後才有店家照片和評分），再請 AI 一次補 20 家。
+// 每次開 App 最多對 20 家、問 AI 5 次，省 Demo Key 和免費額度，剩下的下次開 App 再補。
+let enriching = false;
+async function enrichImported() {
+  if (enriching) return;
+  const s = await settings();
+  if (!s.key || !navigator.onLine) return;
+  enriching = true;
+  try {
+    let todo = (await FoodDB.listPlaces()).filter((p) => p.needsTags);
+    if (!todo.length) return;
+    if (s.mapsKey) {
+      let n = 0;
+      for (const p of todo) {
+        if (n >= 20) break;
+        if (p.google && p.google.placeId) continue;
+        n++;
+        try {
+          const c = (await FoodMaps.search(p, s.mapsKey))[0];
+          if (c && (sameName([p.name], c.name) || normName(c.name).includes(normName(p.name)) || normName(p.name).includes(normName(c.name)))) {
+            const keep = p.google && p.google.mapsUri;
+            FoodMaps.attach(p, c);
+            if (keep && !p.google.mapsUri) p.google.mapsUri = keep;
+            await FoodDB.putPlace(p);
+          }
+        } catch (err) { console.warn('對 Google', err.message); break; }
+      }
+    }
+    for (let round = 0; round < 5 && todo.length; round++) {
+      const batch = todo.slice(0, 20);
+      todo = todo.slice(20);
+      let out;
+      try {
+        out = await FoodAI.tagPlaces(batch.map((p) => ({ name: p.name, address: p.address, list: (p.tags.list || []).join('、'), note: p.note })), { key: s.key, model: s.model });
+      } catch (err) { console.warn('補標籤', err.message); break; }
+      for (const [i, p] of batch.entries()) {
+        const a = out.find((x) => x.i === i);
+        p.needsTags = false;
+        if (a && a.sure) {
+          const t = p.tags;
+          const fill = (g, v) => { if (!(t[g] || []).length && v.length) t[g] = v; };
+          fill('region', uniq([a.country, a.city, a.district]));
+          fill('category', uniq([a.category]));
+          fill('item', uniq(a.items || []));
+          fill('meal', MEALS.filter((m) => (a.meals || []).includes(m)));
+          fill('scene', uniq(a.scenes || []));
+          fill('price', a.price && a.price !== '不確定' ? [a.price] : []);
+        }
+        await FoodDB.putPlace(p);
+      }
+      if (!$('#view-places').hidden && !openPlaceId) renderPlaces();
+    }
+  } finally { enriching = false; }
+}
+
 // ---------- 我的清單（Google 地圖） ----------
 async function loadLists() { MY_LISTS = await FoodDB.getSetting('myLists', []); }
 
@@ -1470,15 +1569,25 @@ async function importListNames() {
     out.append(h('p', { text: `找到 ${found.length} 個清單，勾選要匯入的：` }));
     const boxes = found.map((x) => {
       const cb = h('input', { type: 'checkbox' });
-      cb.checked = !MY_LISTS.includes(x.name);
+      cb.checked = true;
       out.append(h('label', { class: 'check' }, cb, `${x.name}（${x.rows} 個地點）`, MY_LISTS.includes(x.name) ? h('span', { class: 'muted', text: '已有' }) : null));
       return [cb, x.name];
     });
-    out.append(h('button', { class: 'primary', text: '匯入勾選的清單名稱', onclick: async () => {
+    const withPlaces = h('input', { type: 'checkbox' });
+    withPlaces.checked = true;
+    out.append(h('label', { class: 'check' }, withPlaces, '清單裡的店也一起匯入（AI 會在背景補地區、類別、品項）'));
+    out.append(h('button', { class: 'primary', text: '匯入', onclick: async (e) => {
+      e.target.disabled = true;
       const picked = boxes.filter(([cb]) => cb.checked).map(([, n]) => n);
+      // 已經有的清單也可以再勾一次匯入裡面的店
       await saveLists([...MY_LISTS, ...picked]);
+      if (!withPlaces.checked) { out.innerHTML = ''; flash(`已匯入 ${picked.length} 個清單名稱。`); return; }
+      const lists = (await Takeout.readLists(files)).filter((l) => picked.includes(l.list));
+      const r = await importListPlaces(lists);
       out.innerHTML = '';
-      flash(`已匯入 ${picked.length} 個清單名稱。清單裡的地點之後再匯入。`);
+      out.append(h('p', { class: 'ok', text: `已匯入 ${picked.length} 個清單：新增 ${r.added} 家，已存過的 ${r.updated} 家補上清單標籤${r.skipped ? `，${r.skipped} 列沒有店名略過` : ''}。AI 正在背景補標籤，可以先去「地點」看。` }));
+      renderPlaces();
+      enrichImported();
     } }));
   } catch (err) {
     out.textContent = '讀不了：' + (err.message || err);
@@ -1600,7 +1709,7 @@ async function init() {
     if (changed) await FoodDB.putShare(s);
   }
   // v0.3.0：已存的地點從原本分享的截圖補封面（沒有 AI 標的位置，就取截圖上半部）
-  backfillPhotos().then(repickCovers).catch((e) => console.warn('封面', e));
+  backfillPhotos().then(repickCovers).then(enrichImported).catch((e) => console.warn('背景工作', e));
   // v0.1 留下的舊紀錄沒有狀態，當成新的
   for (const s of await FoodDB.listShares()) {
     if (!s.status) { s.status = 'new'; s.updatedAt = s.receivedAt; await FoodDB.putShare(s); }

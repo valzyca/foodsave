@@ -106,5 +106,40 @@
     return { csvs: results, others };
   }
 
-  root.Takeout = { inspect, parseCSV, readZip };
+  // 讀出每個清單（CSV 檔名＝清單名）裡的地點：標題、備註、網址、留言
+  function placesFromCSV(text) {
+    const rows = parseCSV(text);
+    const head = (rows[0] || []).map((x) => x.trim().toLowerCase());
+    const col = (...names) => head.findIndex((x) => names.includes(x));
+    const ti = col('標題', 'title', '名稱', 'name'), ni = col('備註', 'note', 'notes'), ui = col('網址', 'url'), ci = col('留言', 'comment', 'comments');
+    const out = [];
+    for (const r of rows.slice(1)) {
+      const url = ui >= 0 ? (r[ui] || '').trim() : '';
+      let title = ti >= 0 ? (r[ti] || '').trim() : '';
+      if (!title && url) {
+        // 有些列沒有標題，從網址 /maps/place/店名/ 取
+        const m = url.match(/\/maps\/place\/([^/@?]+)/);
+        if (m) { try { title = decodeURIComponent(m[1].replace(/\+/g, ' ')); } catch (_) { title = m[1]; } }
+      }
+      if (!title) continue;
+      out.push({ title, note: ni >= 0 ? (r[ni] || '').trim() : '', url, comment: ci >= 0 ? (r[ci] || '').trim() : '' });
+    }
+    return out;
+  }
+
+  async function readLists(fileList) {
+    const lists = [];
+    const add = (name, text) => {
+      const list = name.split('/').pop().replace(/\.csv$/i, '');
+      if (list) lists.push({ list, places: placesFromCSV(text) });
+    };
+    for (const f of fileList) {
+      if (/\.zip$/i.test(f.name) || f.type === 'application/zip') {
+        for (const e of await readZip(f)) if (/\.csv$/i.test(e.name)) add(e.name, await e.text());
+      } else if (/\.csv$/i.test(f.name) || f.type === 'text/csv') add(f.name, await f.text());
+    }
+    return lists;
+  }
+
+  root.Takeout = { inspect, parseCSV, readZip, readLists, placesFromCSV };
 })(window);
