@@ -155,6 +155,11 @@
     if (f.title) ctx.push('分享標題：' + f.title);
     if (f.text) ctx.push('分享文字：' + f.text);
     if (f.url) ctx.push('分享連結：' + f.url);
+    if (share.keyword) {
+      const k = share.keyword;
+      ctx.push(`使用者用關鍵字「${k.text}」指定了這支影片介紹的地點` + (k.google ? `，在 Google 地圖對到：${k.google.name}（${k.google.address}）` : '') +
+        '。請以這個地點為主填資料（地區、類別、品項等依店名和地址判斷，不確定就留空），不要編造其他地點；截圖或影片裡另外看得到的地點才另外列。');
+    }
     let prompt = PROMPT;
     const schema = JSON.parse(JSON.stringify(SCHEMA));
     if (lists.length) {

@@ -254,3 +254,8 @@ button.danger.quiet { color: #b3261e; }
 .add-media { margin: 8px 0 4px; font-size: 14px; }
 
 .picker-hidden { position: fixed; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+
+.kw-label { margin: 10px 0 4px; font-weight: 600; font-size: 15px; }
+.kw-results { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.kw-cand { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 1px; padding: 10px 12px; }
+.kw-cand span { font-size: 14px; color: var(--muted); }

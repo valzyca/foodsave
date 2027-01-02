@@ -1,9 +1,10 @@
 // 吃喝玩樂地圖 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.3.3';
+const APP_VERSION = '0.3.4';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.3.4', '2027-01-02', '收件匣新增「🔍 用關鍵字找店」：只有網址、沒截圖的影片，打店名（可加地區）就能配對。有 Google 地圖金鑰時會列出最多 3 家讓你點選，選好後 AI 依店名補類別和品項，變成一般的確認卡；沒金鑰就只用關鍵字讓 AI 整理。'],
   ['0.3.3', '2027-01-02', '只有網址的影片：提示改成「隨時都可以從相簿補截圖或錄影」，拿掉「3 分鐘內」的說法；「從相簿補截圖或錄影」改成主按鈕。補照片本來就沒有時間限制，補完就會重新分析。'],
   ['0.3.2', '2027-01-01', '修正：在收件匣按「從相簿補截圖或錄影」（或補這支影片的截圖、換封面、讀菜單截圖）選好照片後，有時什麼都沒發生、也沒開始分析。現在選完會先顯示「收到幾個檔案」，存檔失敗也會說原因。'],
   ['0.3.1', '2026-12-30', '版面整理：收件匣每家店收成一行，點開才編輯；看板上方加一排快速篩選；店家頁的菜單收成一區，編輯和刪除移到最下面，沒照片也有頂圖；確認卡可以「＋ 自己加一家店」（AI 沒認出來的），補截圖按鈕移到截圖旁並改名「＋ 補這支影片的截圖」；AI 會幫舊地點重挑乾淨的封面（不動你自選的）；字放大一點、選檔按鈕改中文、設定頁的申請步驟收起來。'],
@@ -271,6 +272,12 @@ async function analyzeShare(id, { force } = {}) {
       fresh[i].ownPhoto = file ? await FoodPhotos.coverFrom(file, box, p.photoTime) : null;
       fresh[i].ownPhotoAI = true;
     }
+    if (share.keyword && share.keyword.google) {
+      const g = share.keyword.google;
+      const d = fresh.find((x) => sameName([x.name, ...(x.aliases || [])], g.name)) || fresh[0];
+      if (d) { d.google = g; d.aliases = uniq([...(d.aliases || []), g.name, share.keyword.text]); if (!d.address) d.address = g.address; }
+      else fresh.push(Object.assign(draftFromAI({ name: g.name, address: g.address, confidence: 1 }, share), { google: g }));
+    }
     share.drafts = mergeDrafts(share.drafts || [], fresh);
     share.status = 'review';
     // 錄影分析完就不留檔案（只記資訊），截圖保留
@@ -305,6 +312,7 @@ function mergeDrafts(oldDrafts, newDrafts) {
       if (!od.branch && nd.branch) od.branch = nd.branch;
       if (!od.eventTime && nd.eventTime) od.eventTime = nd.eventTime;
       od.aliases = uniq([...(od.aliases || []), ...(nd.aliases || [])]);
+      if (!od.google && nd.google) od.google = nd.google;
       if (!od.ownPhoto && nd.ownPhoto) { od.ownPhoto = nd.ownPhoto; od.ownPhotoAI = true; }
       result.push(od);
     } else {
@@ -359,6 +367,7 @@ async function upsertPlace(places, d, share) {
   if (found) {
     for (const [g] of TAG_GROUPS) found.tags[g] = uniq([...(found.tags[g] || []), ...(d.tags[g] || [])]);
     if (!found.address && d.address) found.address = d.address;
+    if (!(found.google && found.google.placeId) && d.google) found.google = d.google;
     if (!found.branch && d.branch) found.branch = d.branch;
     if (d.eventTime) found.eventTime = d.eventTime;
     if ((!found.ownPhoto || !found.ownPhotoAI) && d.ownPhoto) { found.ownPhoto = d.ownPhoto; found.ownPhotoAI = !!d.ownPhotoAI; }
@@ -375,6 +384,7 @@ async function upsertPlace(places, d, share) {
     aliases: uniq([d.name, ...(d.aliases || [])]),
     ownPhoto: d.ownPhoto || null,
     ownPhotoAI: !!d.ownPhotoAI,
+    google: d.google || undefined,
   };
   if (!p.tags.status.length) p.tags.status = ['想去'];
   places.push(p);
@@ -450,6 +460,7 @@ function shareCard(share, compact) {
     card.append(h('p', { class: 'progress', text: progress.get(share.id) || 'AI 分析中…' }));
   } else if (share.status === 'need-media') {
     card.append(h('p', { class: 'hint', text: `${platform ? platform.name : '這個平台'} 只傳來網址，AI 看不到影片內容。隨時都可以按下面「從相簿補截圖或錄影」，選展開貼文說明的截圖或螢幕錄影，補完就會開始分析。` }));
+    card.append(h('p', { class: 'kw-label', text: '或是知道店名？用關鍵字找店：' }), keywordFinder(share));
     actions.append(h('button', { class: 'primary', text: '從相簿補截圖或錄影', onclick: () => pickMediaFor(share) }));
     actions.append(h('button', { text: '只用網址分析', onclick: () => analyzeShare(share.id, { force: true }) }));
   } else if (share.status === 'new') {
@@ -459,7 +470,9 @@ function shareCard(share, compact) {
     actions.append(h('button', { class: 'primary', text: '重新分析', onclick: () => analyzeShare(share.id, { force: true }) }));
   } else if (share.status === 'review') {
     card.append(reviewBlock(share));
+    if (!(share.drafts || []).length) card.append(h('p', { class: 'kw-label', text: '🔍 用關鍵字找店：' }), keywordFinder(share));
   }
+  if (share.status === 'error' || share.status === 'new') card.append(h('p', { class: 'kw-label', text: '🔍 或用關鍵字找店：' }), keywordFinder(share));
 
   if (share.status === 'review') {
     actions.append(h('button', { class: 'primary', text: '存入勾選的店', onclick: () => confirmShare(share) }));
@@ -604,6 +617,44 @@ function pickFiles(accept, multiple, onFiles) {
   }, { once: true });
   input.addEventListener('cancel', () => input.remove(), { once: true });
   input.click();
+}
+
+// 🔍 用關鍵字找店：沒有截圖時，打店名（可加地區）配對
+function keywordFinder(share) {
+  const box = h('div', { class: 'kw-box' });
+  const input = h('input', { type: 'search', placeholder: '店名或「店名 地區」，例如 無名飯糰 八德', enterkeyhint: 'search', value: (share.keyword && share.keyword.text) || '' });
+  const out = h('div', { class: 'kw-results' });
+  const use = async (text, google) => {
+    const sh = (await FoodDB.getShare(share.id)) || share;
+    sh.keyword = { text, google: google ? { placeId: google.placeId, mapsUri: google.mapsUri, name: google.name, address: google.address, location: google.location, locationAt: google.location ? new Date().toISOString() : null } : null };
+    await FoodDB.putShare(sh);
+    flash('配對好了，AI 整理資料中…');
+    analyzeShare(sh.id, { force: true });
+  };
+  const run = async () => {
+    const text = input.value.trim();
+    if (!text) { input.focus(); return; }
+    const s = await settings();
+    if (!s.key) { flash('請先到「設定」輸入 Gemini 金鑰。'); return; }
+    if (!s.mapsKey) { use(text, null); return; }
+    out.innerHTML = '';
+    out.append(h('p', { class: 'progress', text: '在 Google 地圖找…' }));
+    let list = [];
+    try { list = await FoodMaps.search({ name: text }, s.mapsKey); }
+    catch (err) { out.innerHTML = ''; out.append(h('p', { class: 'error', text: '✗ ' + err.message })); }
+    out.innerHTML = '';
+    if (!list.length) out.append(h('p', { class: 'muted', text: 'Google 地圖找不到，可以換個關鍵字，或直接用關鍵字讓 AI 整理。' }));
+    else out.append(h('p', { class: 'muted', text: '是哪一家？點一下就配對：' }));
+    for (const c of list) {
+      out.append(h('button', { class: 'kw-cand', onclick: () => use(text, c) },
+        h('b', { text: c.name }), h('span', { text: c.address }),
+        c.rating != null ? h('span', { class: 'muted', text: `★ ${c.rating.toFixed(1)}（${c.count.toLocaleString()}）` }) : null));
+    }
+    out.append(h('button', { class: 'quiet', text: list.length ? '都不是，直接用「' + text + '」' : '直接用「' + text + '」', onclick: () => use(text, null) }));
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
+  box.append(h('div', { class: 'url-row' }, input, h('button', { class: 'primary', 'aria-label': '搜尋', text: '🔍 找店', onclick: run })), out);
+  return box;
 }
 
 function pickMediaFor(share) {
