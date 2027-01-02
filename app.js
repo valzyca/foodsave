@@ -1,9 +1,10 @@
 // 吃喝玩樂地圖 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.3.2';
+const APP_VERSION = '0.3.3';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.3.3', '2027-01-02', '只有網址的影片：提示改成「隨時都可以從相簿補截圖或錄影」，拿掉「3 分鐘內」的說法；「從相簿補截圖或錄影」改成主按鈕。補照片本來就沒有時間限制，補完就會重新分析。'],
   ['0.3.2', '2027-01-01', '修正：在收件匣按「從相簿補截圖或錄影」（或補這支影片的截圖、換封面、讀菜單截圖）選好照片後，有時什麼都沒發生、也沒開始分析。現在選完會先顯示「收到幾個檔案」，存檔失敗也會說原因。'],
   ['0.3.1', '2026-12-30', '版面整理：收件匣每家店收成一行，點開才編輯；看板上方加一排快速篩選；店家頁的菜單收成一區，編輯和刪除移到最下面，沒照片也有頂圖；確認卡可以「＋ 自己加一家店」（AI 沒認出來的），補截圖按鈕移到截圖旁並改名「＋ 補這支影片的截圖」；AI 會幫舊地點重挑乾淨的封面（不動你自選的）；字放大一點、選檔按鈕改中文、設定頁的申請步驟收起來。'],
   ['0.3.0', '2026-12-30', '「地點」改成圖片看板：一家一張照片，點進去才看標籤、菜單、評分和編輯。封面先用 Google 地圖上那家店的照片（店家自己上傳的優先），找不到才用你分享的截圖或錄影，AI 會自動裁出食物或店面、避開文字和介面。每家店可以「換封面」：一鍵開 Google 圖片或 Pinterest 搜尋這家店，挑好的圖存到相簿再選，或貼上圖片網址。'],
@@ -448,8 +449,8 @@ function shareCard(share, compact) {
   if (share.status === 'analyzing') {
     card.append(h('p', { class: 'progress', text: progress.get(share.id) || 'AI 分析中…' }));
   } else if (share.status === 'need-media') {
-    card.append(h('p', { class: 'hint', text: `${platform ? platform.name : '這個平台'} 只傳來網址，AI 看不到影片內容。請在 3 分鐘內回到影片，展開貼文說明後截一張圖（或錄一段螢幕），再分享給「吃喝玩樂地圖」，會自動合到這一筆。` }));
-    actions.append(h('button', { text: '從相簿補截圖或錄影', onclick: () => pickMediaFor(share) }));
+    card.append(h('p', { class: 'hint', text: `${platform ? platform.name : '這個平台'} 只傳來網址，AI 看不到影片內容。隨時都可以按下面「從相簿補截圖或錄影」，選展開貼文說明的截圖或螢幕錄影，補完就會開始分析。` }));
+    actions.append(h('button', { class: 'primary', text: '從相簿補截圖或錄影', onclick: () => pickMediaFor(share) }));
     actions.append(h('button', { text: '只用網址分析', onclick: () => analyzeShare(share.id, { force: true }) }));
   } else if (share.status === 'new') {
     actions.append(h('button', { class: 'primary', text: '開始分析', onclick: () => analyzeShare(share.id, { force: true }) }));
