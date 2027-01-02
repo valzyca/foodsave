@@ -1,9 +1,10 @@
 // 吃喝玩樂地圖 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.3.5';
+const APP_VERSION = '0.3.6';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.3.6', '2027-01-02', '備份可以直接存到 Google 雲端硬碟：在「設定 → 備份」貼上 Google 登入用的用戶端 ID 後，按「備份到雲端硬碟」就會上傳到「吃喝玩樂地圖備份」資料夾，也能從雲端硬碟選一個備份還原。超過 7 天沒備份，開 App 時會提醒，按一下就備份。'],
   ['0.3.5', '2027-01-02', '備份檔現在包含截圖、封面照（包括你自選的）和菜單，換手機匯入後照片都會回來。錄影分析完就不留在手機，所以備份裡沒有錄影。之前的備份檔一樣可以匯入。'],
   ['0.3.4', '2027-01-02', '收件匣新增「🔍 用關鍵字找店」：只有網址、沒截圖的影片，打店名（可加地區）就能配對。有 Google 地圖金鑰時會列出最多 3 家讓你點選，選好後 AI 依店名補類別和品項，變成一般的確認卡；沒金鑰就只用關鍵字讓 AI 整理。'],
   ['0.3.3', '2027-01-02', '只有網址的影片：提示改成「隨時都可以從相簿補截圖或錄影」，拿掉「3 分鐘內」的說法；「從相簿補截圖或錄影」改成主按鈕。補照片本來就沒有時間限制，補完就會重新分析。'],
@@ -1216,6 +1217,9 @@ async function renderSettings() {
   $('#auto-analyze').checked = s.auto;
   $('#menu-model').value = s.menuModel;
   $('#maps-key').value = s.mapsKey;
+  $('#drive-client').value = await FoodDB.getSetting('driveClientId', '');
+  $('#drive-remind').checked = await FoodDB.getSetting('driveRemind', true);
+  renderBackupInfo();
   $('#key-status').textContent = s.key ? '已有金鑰。' : '還沒輸入金鑰。';
 }
 
@@ -1266,18 +1270,92 @@ async function unpackBlobs(v) {
   return v;
 }
 
-async function exportBackup() {
-  flash('打包備份中（含截圖），照片多的話要等一下…', 10000);
+async function buildBackup() {
   const places = await FoodDB.listPlaces();
   const shares = await FoodDB.listShares();
   const nImg = shares.reduce((n, s) => n + (s.files || []).filter((f) => f.blob).length, 0);
   const data = { app: 'foodsave', version: APP_VERSION, backupFormat: 2, exportedAt: new Date().toISOString(),
     places: await packBlobs(places), shares: await packBlobs(shares) };
-  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  return { blob: new Blob([JSON.stringify(data)], { type: 'application/json' }), nImg, name: `foodsave-backup-${new Date().toISOString().slice(0, 10)}.json` };
+}
+
+async function exportBackup() {
+  flash('打包備份中（含截圖），照片多的話要等一下…', 10000);
+  const { blob, nImg } = await buildBackup();
   const a = h('a', { href: URL.createObjectURL(blob), download: `foodsave-backup-${new Date().toISOString().slice(0, 10)}.json` });
   document.body.append(a); a.click(); a.remove();
   flash(`已匯出備份檔（${fmtSize(blob.size)}，含 ${nImg} 張截圖）。記得存到雲端硬碟。`, 6000);
 }
+// ---------- Google 雲端硬碟備份 ----------
+async function driveSettings() {
+  return { clientId: await FoodDB.getSetting('driveClientId', ''), folder: await FoodDB.getSetting('driveFolder', '') };
+}
+function driveStatus(t, cls = 'muted') { const el = $('#drive-status'); el.textContent = t; el.className = cls; }
+
+async function driveBackup({ auto } = {}) {
+  const ds = await driveSettings();
+  if (!ds.clientId) { go('settings'); driveStatus('請先貼上用戶端 ID。', 'error'); return; }
+  try {
+    const tokenP = FoodDrive.getToken(ds.clientId); // 先開登入視窗（要在按鈕當下）
+    flash('打包備份中（含截圖）…', 15000);
+    const [{ blob, nImg, name }] = await Promise.all([buildBackup(), tokenP]);
+    flash(`上傳到雲端硬碟中（${fmtSize(blob.size)}）…`, 60000);
+    const r = await FoodDrive.upload(blob, name.replace('.json', `-${new Date().toTimeString().slice(0, 5).replace(':', '')}.json`), ds);
+    await FoodDB.setSetting('driveFolder', r.folder);
+    await FoodDB.setSetting('lastBackupAt', new Date().toISOString());
+    flash(`已備份到雲端硬碟「${FoodDrive.FOLDER}」資料夾（${fmtSize(blob.size)}，含 ${nImg} 張截圖）。`, 6000);
+    renderBackupInfo();
+    $('#backup-remind').hidden = true;
+  } catch (err) {
+    flash('✗ ' + err.message, 8000);
+    driveStatus('✗ ' + err.message, 'error');
+  }
+}
+
+async function driveRestoreList() {
+  const ds = await driveSettings();
+  if (!ds.clientId) { driveStatus('請先貼上用戶端 ID。', 'error'); return; }
+  const box = $('#drive-files');
+  box.innerHTML = '';
+  try {
+    driveStatus('讀取雲端硬碟…');
+    const r = await FoodDrive.list(ds);
+    await FoodDB.setSetting('driveFolder', r.folder);
+    driveStatus(r.files.length ? '選一個備份還原（只會新增或補回，不會刪掉手機上的資料）：' : '雲端硬碟裡還沒有備份。');
+    for (const f of r.files) {
+      box.append(h('button', { class: 'kw-cand', onclick: async () => {
+        try {
+          driveStatus('下載中…');
+          const blob = await FoodDrive.download(f.id, ds);
+          await importBackup(blob);
+          driveStatus('已還原「' + f.name + '」。', 'ok');
+          box.innerHTML = '';
+        } catch (err) { driveStatus('✗ ' + err.message, 'error'); }
+      } }, h('b', { text: f.name }), h('span', { text: `${fmtTime(f.createdTime)}・${fmtSize(Number(f.size) || 0)}` })));
+    }
+  } catch (err) { driveStatus('✗ ' + err.message, 'error'); }
+}
+
+async function renderBackupInfo() {
+  const last = await FoodDB.getSetting('lastBackupAt', '');
+  const el = $('#backup-last');
+  if (el) el.textContent = last ? '上次備份到雲端硬碟：' + fmtTime(last) : '還沒備份到雲端硬碟。';
+}
+
+// 每週提醒：網頁 App 沒辦法在背景偷偷上傳（Google 登入要你按一下），所以開 App 時超過 7 天就提醒
+async function checkBackupRemind() {
+  const ds = await driveSettings();
+  if (!ds.clientId || !(await FoodDB.getSetting('driveRemind', true))) return;
+  if (!(await FoodDB.listPlaces()).length) return;
+  const last = await FoodDB.getSetting('lastBackupAt', '');
+  const days = last ? (Date.now() - Date.parse(last)) / 86400000 : 99;
+  if (days >= 7) {
+    const b = $('#backup-remind');
+    $('#backup-remind-text').textContent = last ? `已經 ${Math.floor(days)} 天沒備份了。` : '還沒備份到雲端硬碟。';
+    b.hidden = false;
+  }
+}
+
 async function importBackup(file) {
   try {
     flash('讀取備份中…', 10000);
@@ -1471,6 +1549,23 @@ async function init() {
     if (v) { saveLists([...MY_LISTS, ...v.split(/[,，、]+/)]); $('#list-new').value = ''; }
   });
   $('#export-backup').addEventListener('click', exportBackup);
+  $('#drive-save').addEventListener('click', async () => {
+    const v = $('#drive-client').value.trim();
+    if (v && !/\.apps\.googleusercontent\.com$/.test(v)) { driveStatus('這看起來不是用戶端 ID，應該以 .apps.googleusercontent.com 結尾。', 'error'); return; }
+    await FoodDB.setSetting('driveClientId', v);
+    driveStatus(v ? '已儲存。按「備份到雲端硬碟」試一次，第一次會請你登入並允許。' : '已清除。', v ? 'ok' : 'muted');
+  });
+  $('#drive-backup').addEventListener('click', () => driveBackup());
+  $('#drive-restore').addEventListener('click', driveRestoreList);
+  $('#drive-remind').addEventListener('change', (e) => FoodDB.setSetting('driveRemind', e.target.checked));
+  $('#backup-remind-go').addEventListener('click', () => driveBackup());
+  $('#backup-remind-later').addEventListener('click', async () => {
+    $('#backup-remind').hidden = true;
+    await FoodDB.setSetting('lastBackupAt', new Date(Date.now() - 4 * 86400000).toISOString()); // 3 天後再提醒
+  });
+  checkBackupRemind();
+  // 先載好 Google 登入，按備份時才不會被當成「不是你按的」而擋掉登入視窗
+  FoodDB.getSetting('driveClientId', '').then((id) => { if (id && navigator.onLine) FoodDrive.loadGis().catch(() => {}); });
   $('#import-backup').addEventListener('change', (e) => e.target.files[0] && importBackup(e.target.files[0]));
   $('#takeout-files').addEventListener('change', inspectTakeout);
   $('#install-btn').addEventListener('click', async () => {

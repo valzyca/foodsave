@@ -21,6 +21,10 @@
 
     <!-- 收件匣 -->
     <section class="view" id="view-inbox">
+      <div id="backup-remind" class="card warn" hidden>
+        <span id="backup-remind-text"></span>
+        <div class="actions small"><button id="backup-remind-go" class="primary">備份到雲端硬碟</button><button id="backup-remind-later">晚點再說</button></div>
+      </div>
       <div id="key-warning" class="card warn" hidden>
         還沒輸入 Gemini 金鑰，分享進來的東西會先放著。<button class="link" data-go="settings">到設定輸入</button>
       </div>
@@ -114,6 +118,27 @@
           <button id="export-backup">匯出備份檔</button>
           <label class="button-like">匯入備份檔<input type="file" id="import-backup" accept=".json,application/json" hidden></label>
         </div>
+        <h3>Google 雲端硬碟</h3>
+        <p class="muted" id="backup-last"></p>
+        <div class="actions"><button id="drive-backup" class="primary">備份到雲端硬碟</button><button id="drive-restore">從雲端硬碟還原</button></div>
+        <div id="drive-files" class="kw-results"></div>
+        <label class="check"><input type="checkbox" id="drive-remind"> 超過 7 天沒備份就提醒我</label>
+        <label class="field">Google 登入用的用戶端 ID
+          <input id="drive-client" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off">
+        </label>
+        <div class="actions small"><button id="drive-save">儲存 ID</button></div>
+        <p id="drive-status" class="muted"></p>
+        <details class="howto"><summary>怎麼取得用戶端 ID（只要做一次，約 10 分鐘）</summary>
+        <ol class="steps">
+          <li>用 Chrome 開 <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">console.cloud.google.com/projectcreate</a>，建立一個專案（名字隨意，例如 foodsave）。之前為 Gemini 建過的專案也可以用。</li>
+          <li>開 <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">Google Drive API</a>，確認上方選的是這個專案，按「啟用」。</li>
+          <li>開 <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform</a>，按「開始」：應用程式名稱填「吃喝玩樂地圖」、支援電子郵件選你自己、目標對象選「外部」、聯絡資訊填你的信箱，同意後建立。</li>
+          <li>左邊「目標對象」→「測試使用者」→ 新增你自己的 Gmail。</li>
+          <li>左邊「用戶端」→「建立用戶端」：應用程式類型選「網頁應用程式」；「已授權的 JavaScript 來源」新增 <code>https://valzyca.github.io</code>；「已授權的重新導向 URI」不用填。按「建立」。</li>
+          <li>複製畫面上的「用戶端 ID」（以 .apps.googleusercontent.com 結尾），貼到上面按「儲存 ID」。不需要用戶端密碼。</li>
+        </ol>
+        <p class="hint">App 只要求「只能存取它自己建立的檔案」的權限，看不到你雲端硬碟裡的其他東西。第一次備份會跳 Google 登入，可能出現「Google 尚未驗證這個應用程式」，因為這是你自己建的，按「繼續」即可。</p>
+        </details>
       </section>
 
       <section class="card">
@@ -167,6 +192,7 @@
   <script src="ai.js"></script>
   <script src="maps.js"></script>
   <script src="photos.js"></script>
+  <script src="drive.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
