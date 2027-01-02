@@ -1,9 +1,10 @@
 // 吃喝玩樂地圖 v0.2：分享進來自動分析 → 確認卡 → 標籤分類
-const APP_VERSION = '0.3.4';
+const APP_VERSION = '0.3.5';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_MENU_MODEL = 'gemini-2.5-flash'; // 找菜單要能上網搜尋，免費方案目前只有 2.5 系列可以
 
 const CHANGELOG = [
+  ['0.3.5', '2027-01-02', '備份檔現在包含截圖、封面照（包括你自選的）和菜單，換手機匯入後照片都會回來。錄影分析完就不留在手機，所以備份裡沒有錄影。之前的備份檔一樣可以匯入。'],
   ['0.3.4', '2027-01-02', '收件匣新增「🔍 用關鍵字找店」：只有網址、沒截圖的影片，打店名（可加地區）就能配對。有 Google 地圖金鑰時會列出最多 3 家讓你點選，選好後 AI 依店名補類別和品項，變成一般的確認卡；沒金鑰就只用關鍵字讓 AI 整理。'],
   ['0.3.3', '2027-01-02', '只有網址的影片：提示改成「隨時都可以從相簿補截圖或錄影」，拿掉「3 分鐘內」的說法；「從相簿補截圖或錄影」改成主按鈕。補照片本來就沒有時間限制，補完就會重新分析。'],
   ['0.3.2', '2027-01-01', '修正：在收件匣按「從相簿補截圖或錄影」（或補這支影片的截圖、換封面、讀菜單截圖）選好照片後，有時什麼都沒發生、也沒開始分析。現在選完會先顯示「收到幾個檔案」，存檔失敗也會說原因。'],
@@ -1240,24 +1241,61 @@ async function saveKey() {
   }
 }
 
-async function exportBackup() {
-  const shares = (await FoodDB.listShares()).map((s) => Object.assign({}, s, {
-    files: (s.files || []).map((f) => ({ name: f.name, type: f.type, size: f.size })),
-  }));
-  const data = { app: 'foodsave', version: APP_VERSION, exportedAt: new Date().toISOString(), places: await FoodDB.listPlaces(), shares };
-  const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
-  const a = h('a', { href: URL.createObjectURL(blob), download: `foodsave-backup-${new Date().toISOString().slice(0, 10)}.json` });
-  document.body.append(a); a.click(); a.remove();
-  flash('已匯出備份檔，記得存到雲端硬碟。');
+// 備份：截圖、封面照、菜單截圖都一起存（轉成文字放進 JSON）。錄影分析完就不留在手機，所以備份裡也沒有。
+function blobToData(b) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(b); });
+}
+async function packBlobs(v) {
+  if (v instanceof Blob) return { __blob: true, type: v.type, data: await blobToData(v) };
+  if (Array.isArray(v)) return Promise.all(v.map(packBlobs));
+  if (v && typeof v === 'object') {
+    const o = {};
+    for (const [k, x] of Object.entries(v)) o[k] = await packBlobs(x);
+    return o;
+  }
+  return v;
+}
+async function unpackBlobs(v) {
+  if (v && v.__blob && typeof v.data === 'string') return (await fetch(v.data)).blob();
+  if (Array.isArray(v)) return Promise.all(v.map(unpackBlobs));
+  if (v && typeof v === 'object') {
+    const o = {};
+    for (const [k, x] of Object.entries(v)) o[k] = await unpackBlobs(x);
+    return o;
+  }
+  return v;
 }
 
+async function exportBackup() {
+  flash('打包備份中（含截圖），照片多的話要等一下…', 10000);
+  const places = await FoodDB.listPlaces();
+  const shares = await FoodDB.listShares();
+  const nImg = shares.reduce((n, s) => n + (s.files || []).filter((f) => f.blob).length, 0);
+  const data = { app: 'foodsave', version: APP_VERSION, backupFormat: 2, exportedAt: new Date().toISOString(),
+    places: await packBlobs(places), shares: await packBlobs(shares) };
+  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  const a = h('a', { href: URL.createObjectURL(blob), download: `foodsave-backup-${new Date().toISOString().slice(0, 10)}.json` });
+  document.body.append(a); a.click(); a.remove();
+  flash(`已匯出備份檔（${fmtSize(blob.size)}，含 ${nImg} 張截圖）。記得存到雲端硬碟。`, 6000);
+}
 async function importBackup(file) {
   try {
+    flash('讀取備份中…', 10000);
     const data = JSON.parse(await file.text());
     if (data.app !== 'foodsave') throw new Error('這不是吃喝玩樂地圖的備份檔');
-    for (const p of data.places || []) await FoodDB.putPlace(p);
-    for (const s of data.shares || []) if (!(await FoodDB.getShare(s.id))) await FoodDB.putShare(s);
-    flash(`已匯入 ${(data.places || []).length} 個地點。`);
+    const places = await unpackBlobs(data.places || []);
+    const shares = await unpackBlobs(data.shares || []);
+    for (const p of places) await FoodDB.putPlace(p);
+    let n = 0;
+    for (const s of shares) {
+      const cur = await FoodDB.getShare(s.id);
+      if (!cur) { await FoodDB.putShare(s); n += (s.files || []).filter((f) => f.blob).length; continue; }
+      // 手機上已經有這一筆：只把手機上缺的截圖補回來
+      let changed = false;
+      (cur.files || []).forEach((f, i) => { const b = (s.files || [])[i]; if (!f.blob && b && b.blob) { f.blob = b.blob; changed = true; n++; } });
+      if (changed) await FoodDB.putShare(cur);
+    }
+    flash(`已匯入 ${places.length} 個地點${n ? `、${n} 張截圖` : ''}。`, 6000);
     renderAll();
   } catch (err) {
     flash('匯入失敗：' + err.message, 6000);
